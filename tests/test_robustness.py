@@ -24,6 +24,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 import run as run_module
+import chunked_sync
 import sync_state
 from fake_rpos_server import start_fake_server, VALID_USER, VALID_PASSWORD
 
@@ -136,7 +137,7 @@ class TestRobustness(unittest.TestCase):
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 with mock.patch.object(run_module, "MAX_SHOP_ATTEMPTS", 2), \
-                     mock.patch.object(run_module.time, "sleep", lambda *_: None), \
+                     mock.patch.object(chunked_sync.time, "sleep", lambda *_: None), \
                      self._isolated(tmp)[0], self._isolated(tmp)[1]:
                     shop = {
                         "pos_id": "posT", "shop_id": "1", "shop_reference": "412",

@@ -10,6 +10,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 import run as run_module
+import chunked_sync
 import sync_state
 from fake_rpos_server import start_fake_server, VALID_USER, VALID_PASSWORD
 
@@ -24,10 +25,10 @@ def make_rows(n: int) -> list:
 
 class TestParseForcedRange(unittest.TestCase):
     def test_no_flags_returns_none(self):
-        self.assertIsNone(run_module._parse_forced_range(["run.py", "sync"]))
+        self.assertIsNone(chunked_sync.parse_forced_range(["run.py", "sync"]))
 
     def test_from_and_to_day_only(self):
-        start, end = run_module._parse_forced_range(
+        start, end = chunked_sync.parse_forced_range(
             ["run.py", "sync", "--from", "01-11-2026", "--to", "05-11-2026"]
         )
         self.assertEqual(start, datetime(2026, 11, 1, 0, 0, 0, tzinfo=timezone.utc))
@@ -35,7 +36,7 @@ class TestParseForcedRange(unittest.TestCase):
         self.assertEqual(end, datetime(2026, 11, 5, 23, 59, 59, 999999, tzinfo=timezone.utc))
 
     def test_from_and_to_with_time(self):
-        start, end = run_module._parse_forced_range(
+        start, end = chunked_sync.parse_forced_range(
             ["run.py", "sync", "--from", "01-11-2026 08:00", "--to", "01-11-2026 14:30"]
         )
         self.assertEqual(start, datetime(2026, 11, 1, 8, 0, tzinfo=timezone.utc))
@@ -43,21 +44,21 @@ class TestParseForcedRange(unittest.TestCase):
 
     def test_from_without_to_raises(self):
         with self.assertRaises(ValueError):
-            run_module._parse_forced_range(["run.py", "sync", "--from", "01-11-2026"])
+            chunked_sync.parse_forced_range(["run.py", "sync", "--from", "01-11-2026"])
 
     def test_to_without_from_raises(self):
         with self.assertRaises(ValueError):
-            run_module._parse_forced_range(["run.py", "sync", "--to", "05-11-2026"])
+            chunked_sync.parse_forced_range(["run.py", "sync", "--to", "05-11-2026"])
 
     def test_from_after_to_raises(self):
         with self.assertRaises(ValueError):
-            run_module._parse_forced_range(
+            chunked_sync.parse_forced_range(
                 ["run.py", "sync", "--from", "10-11-2026", "--to", "05-11-2026"]
             )
 
     def test_invalid_format_raises(self):
         with self.assertRaises(ValueError):
-            run_module._parse_forced_range(
+            chunked_sync.parse_forced_range(
                 ["run.py", "sync", "--from", "2026-11-01", "--to", "05-11-2026"]
             )
 

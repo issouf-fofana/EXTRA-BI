@@ -23,21 +23,19 @@ Récupère les ventes RPOS et écrit un fichier CSV par magasin dans OUTPUT_DIR 
 ./data/output), au format déjà attendu par REASSORT_AUTO (salesFileService.js) pour un import
 direct, sans aucune modification du projet REASSORT_AUTO lui-même.
 """
-import hashlib
-import json
 import os
 import sys
-import time
 from datetime import date, datetime, timedelta, timezone
 
 from dotenv import load_dotenv
 
 sys.path.insert(0, os.path.dirname(__file__))
 
-from rpos_client import fetch_all_product_lines, resolve_shop_id, RposError
+from rpos_client import fetch_all_product_lines, RposError
 from csv_writer import write_rows
+from shops import load_shops as _load_shops, ensure_shop_id
+import chunked_sync
 import sync_state
-import shop_id_cache
 import export_dest
 import progress_bar
 from run_logger import RunLogger
@@ -47,12 +45,7 @@ BASE_DIR = os.path.join(os.path.dirname(__file__), "..")
 load_dotenv(os.path.join(BASE_DIR, ".env"))
 OUTPUT_DIR = os.environ.get("OUTPUT_DIR", os.path.join(BASE_DIR, "data", "output"))
 OVERLAP_MINUTES = 30  # même marge de sécurité que REASSORT_AUTO, pour ne jamais perdre de ventes à la frontière de fenêtre
-
-# Retry au niveau d'UNE TRANCHE (en plus du retry réseau bas niveau déjà dans rpos_client.py) —
-# même esprit que salesBackfillService.js côté REASSORT_AUTO (3 tentatives par tranche). Un échec
-# qui survient en cours de pagination relance seulement LA TRANCHE EN COURS depuis son début,
-# jamais toute la période globale (cf. CHUNK_DAYS ci-dessous).
-MAX_SHOP_ATTEMPTS = 3
+MAX_SHOP_ATTEMPTS = chunked_sync.MAX_SHOP_ATTEMPTS
 
 # Taille d'une tranche temporelle (en jours). La période totale à récupérer (24h en synchro, ou
 # plusieurs mois en backfill) est découpée en tranches de cette taille, chacune traitée et
@@ -67,36 +60,7 @@ CHUNK_DAYS = 1
 
 
 def load_shops() -> list:
-    file_path = os.path.join(BASE_DIR, "shops.json")
-    if not os.path.exists(file_path):
-        raise FileNotFoundError(
-            f"Fichier de config introuvable : {file_path} — copiez shops.example.json vers "
-            "shops.json (il peut être utilisé tel quel, il contient déjà les 51 magasins Prosuma)."
-        )
-    with open(file_path, "r", encoding="utf-8") as f:
-        shops = json.load(f)
-
-    user = os.environ.get("RPOS_USER")
-    password = os.environ.get("RPOS_PASSWORD")
-    if not user or not password:
-        raise RuntimeError(
-            "RPOS_USER / RPOS_PASSWORD manquants — copiez .env.example vers .env et renseignez "
-            "les identifiants RPOS."
-        )
-    return [{**shop, "user": user, "password": password} for shop in shops]
-
-
-def ensure_shop_id(shop: dict) -> dict:
-    """Complète `shop` avec son UUID RPOS ("shop_id"), requis par /api/product_line/?shop=<UUID>
-    — shops.json ne contient que le code magasin humain (shop_reference), jamais cet UUID (il
-    n'est connu que de RPOS lui-même, via /api/shop/, cf. rpos_client.resolve_shop_id). Mis en
-    cache localement pour ne pas rappeler /api/shop/ à chaque exécution."""
-    cached = shop_id_cache.get_cached_shop_id(shop["pos_id"], shop["shop_reference"])
-    if cached:
-        return {**shop, "shop_id": cached}
-    shop_id = resolve_shop_id(shop)
-    shop_id_cache.set_cached_shop_id(shop["pos_id"], shop["shop_reference"], shop_id)
-    return {**shop, "shop_id": shop_id}
+    return _load_shops(BASE_DIR)
 
 
 def output_file_name(shop: dict, date_end: datetime) -> str:
@@ -106,59 +70,6 @@ def output_file_name(shop: dict, date_end: datetime) -> str:
     fin de la période GLOBALE demandée (pas la fin d'une tranche individuelle)."""
     stamp = date_end.strftime("%Y-%m-%dT%H-%M-%S")
     return os.path.join(OUTPUT_DIR, f"{shop['shop_reference']}_statvente-lignes_articles_{stamp}.csv")
-
-
-def _chunk_file_name(shop: dict, run_key: str, chunk_index: int) -> str:
-    """Fichier TEMPORAIRE propre à une tranche — jamais exposé tel quel côté OUTPUT_DIR final ;
-    fusionné avec les autres tranches par _merge_chunk_files() une fois toute la période réussie.
-    Nommé à partir d'un hash de run_key (pas directement la période, trop longue/avec caractères
-    invalides pour un nom de fichier) pour rester unique par exécution et par magasin."""
-    run_hash = hashlib.sha1(run_key.encode()).hexdigest()[:12]
-    return os.path.join(OUTPUT_DIR, f".chunk_{shop['shop_reference']}_{run_hash}_{chunk_index}.csv")
-
-
-def _merge_chunk_files(chunk_paths: list, final_path: str) -> int:
-    """Fusionne plusieurs fichiers CSV de tranches (chacun avec son propre header) en UN SEUL
-    fichier final avec un header unique — demande explicite du 2026-11-17. Ignore les tranches
-    qui n'ont produit aucun fichier (0 vente sur cette tranche). Retourne le nombre de lignes de
-    données écrites dans le fichier final (header exclu). Supprime les fichiers de tranches une
-    fois la fusion terminée — ils ne doivent jamais traîner dans OUTPUT_DIR."""
-    existing = [p for p in chunk_paths if os.path.exists(p)]
-    total_data_lines = 0
-    if not existing:
-        return 0
-
-    with open(final_path, "w", encoding="utf-8", newline="") as out:
-        header_written = False
-        for path in existing:
-            with open(path, "r", encoding="utf-8", newline="") as f:
-                lines = f.read().split("\r\n")
-                # split sur \r\n laisse un dernier élément vide si le fichier se termine par \r\n
-                if lines and lines[-1] == "":
-                    lines.pop()
-                if not lines:
-                    continue
-                if not header_written:
-                    out.write(lines[0] + "\r\n")
-                    header_written = True
-                for line in lines[1:]:
-                    out.write(line + "\r\n")
-                    total_data_lines += 1
-            os.remove(path)
-    return total_data_lines
-
-
-def _build_chunks(date_start: datetime, date_end: datetime) -> list:
-    """Découpe [date_start, date_end) en tranches de CHUNK_DAYS jours. Retourne une liste de
-    (chunk_start, chunk_end). La dernière tranche peut être plus courte que CHUNK_DAYS."""
-    chunks = []
-    cursor = date_start
-    step = timedelta(days=CHUNK_DAYS)
-    while cursor < date_end:
-        chunk_end = min(cursor + step, date_end)
-        chunks.append((cursor, chunk_end))
-        cursor = chunk_end
-    return chunks
 
 
 def _fetch_and_write(shop: dict, date_start: datetime, date_end: datetime, final_path: str, chunk_index: int = None) -> dict:
@@ -216,96 +127,11 @@ def _fetch_and_write(shop: dict, date_start: datetime, date_end: datetime, final
     return result
 
 
-def _run_chunk_with_retry(shop: dict, chunk_start: datetime, chunk_end: datetime, chunk_index: int, label: str, chunk_file_path: str) -> int:
-    """Traite UNE tranche avec jusqu'à MAX_SHOP_ATTEMPTS tentatives (fichier atomique +
-    réconciliation déjà gérés par _fetch_and_write). Écrit dans chunk_file_path, un fichier
-    TEMPORAIRE propre à cette tranche — jamais le fichier final du magasin, qui n'apparaît
-    qu'une fois TOUTES les tranches fusionnées par _sync_or_backfill (demande explicite du
-    2026-11-17 : "a la fin je dois avoir un seul fichier pour chaque mag pas plusieur"). Lève la
-    dernière erreur si toutes les tentatives échouent."""
-    last_err = None
-    for attempt in range(1, MAX_SHOP_ATTEMPTS + 1):
-        try:
-            result = _fetch_and_write(shop, chunk_start, chunk_end, chunk_file_path, chunk_index=chunk_index)
-            where = chunk_file_path if result["total"] > 0 else "(aucune vente sur cette tranche)"
-            print(f"[{shop['shop_reference']}] tranche {chunk_index} OK ({label}) : {result['total']} ligne(s) -> {where}")
-            return result["total"]
-        except Exception as err:
-            last_err = err
-            if attempt < MAX_SHOP_ATTEMPTS:
-                print(f"[{shop['shop_reference']}] tranche {chunk_index}, tentative {attempt}/{MAX_SHOP_ATTEMPTS} échouée : {err} — nouvelle tentative", file=sys.stderr)
-                time.sleep(2 * attempt)
-    raise last_err
-
-
-def _sync_or_backfill(shop: dict, date_start: datetime, date_end: datetime, label: str, advance_state: bool = True) -> None:
-    """Découpe [date_start, date_end) en tranches de CHUNK_DAYS jours et les traite dans l'ordre.
-
-    Reprise : run_key identifie cette période globale précise pour ce magasin. Si une exécution
-    précédente avait déjà réussi les tranches 0 à N (progression persistée dans
-    sync_state.set_chunk_progress), on reprend à la tranche N+1 — les tranches déjà réussies ne
-    sont JAMAIS retéléchargées, même si une tranche plus loin dans la période a fini par échouer
-    définitivement.
-
-    advance_state=False (utilisé par `sync --date`, rejeu d'un jour précis) : ne touche JAMAIS
-    "last_synced_until" — rejouer une journée passée ne doit pas désynchroniser la synchro
-    incrémentale normale du magasin, qui continue de suivre sa propre progression.
-    """
-    run_key = f"{shop['shop_reference']}:{label}:{date_start.isoformat()}:{date_end.isoformat()}"
-    chunks = _build_chunks(date_start, date_end)
-    resume_from = sync_state.get_chunk_progress(run_key)
-    start_index = (resume_from + 1) if resume_from is not None else 0
-    all_chunk_paths = [_chunk_file_name(shop, run_key, i) for i in range(len(chunks))]
-
-    if start_index > 0:
-        print(f"[{shop['shop_reference']}] reprise de la tranche {start_index}/{len(chunks)} (tranches précédentes déjà acquises)")
-
-    for i in range(start_index, len(chunks)):
-        chunk_start, chunk_end = chunks[i]
-        try:
-            _run_chunk_with_retry(shop, chunk_start, chunk_end, i, label, all_chunk_paths[i])
-            sync_state.set_chunk_progress(run_key, i)
-        except Exception as err:
-            # Cette tranche a définitivement échoué (toutes les tentatives épuisées) : on arrête
-            # ICI plutôt que de continuer sur les tranches suivantes — la progression des
-            # tranches déjà réussies reste persistée (et leurs fichiers de tranche restent sur
-            # disque, PAS encore fusionnés), donc rien n'est reperdu ; la prochaine exécution
-            # reprendra exactement à cette tranche.
-            sync_state.set_sync_status(shop["shop_reference"], "error", str(err))
-            raise
-
-    # Toutes les tranches ont réussi : fusionne tous les fichiers de tranches en UN SEUL fichier
-    # final pour ce magasin (demande explicite du 2026-11-17 : "a la fin je dois avoir un seul
-    # fichier pour chaque mag pas plusieur") — jamais avant que la période entière soit acquise.
-    final_path = output_file_name(shop, date_end)
-    total_lines = _merge_chunk_files(all_chunk_paths, final_path)
-
-    sync_state.clear_chunk_progress(run_key)
-    if advance_state:
-        sync_state.set_last_synced_until(shop["shop_reference"], date_end)
-    sync_state.set_sync_status(shop["shop_reference"], "ok")
-
-    where = final_path if total_lines > 0 else "(aucune vente sur la période)"
-    print(f"[{shop['shop_reference']}] OK ({label}) : {total_lines} ligne(s) au total sur {len(chunks)} tranche(s) -> {where}")
-
-    # Copie vers la destination externe UNE SEULE FOIS, sur le fichier final fusionné (pas par
-    # tranche) — une erreur ICI (destination non accessible) ne doit JAMAIS faire retélécharger
-    # quoi que ce soit : le CSV local est déjà acquis, seul le transfert a échoué.
-    if total_lines > 0 and export_dest.is_configured():
-        try:
-            dest_path = export_dest.copy_to_destination(final_path)
-            print(f"[{shop['shop_reference']}] copié vers {dest_path}")
-        except Exception as copy_err:
-            print(f"[{shop['shop_reference']}] ⚠ copie vers EXPORT_DEST_DIR échouée pour {final_path} : {copy_err}", file=sys.stderr)
-
-    return total_lines
-
-
-def _day_bounds(d: date) -> tuple:
-    """Bornes d'une journée calendaire complète en UTC : [00:00:00, 23:59:59.999999]."""
-    start = datetime(d.year, d.month, d.day, 0, 0, 0, tzinfo=timezone.utc)
-    end = start + timedelta(days=1) - timedelta(microseconds=1)
-    return start, end
+def _sync_or_backfill(shop: dict, date_start: datetime, date_end: datetime, label: str, advance_state: bool = True) -> int:
+    return chunked_sync.sync_or_backfill(
+        shop, date_start, date_end, label, OUTPUT_DIR, _fetch_and_write, output_file_name,
+        CHUNK_DAYS, advance_state=advance_state,
+    )
 
 
 def sync_shop(shop: dict, forced_date: date = None, forced_range: tuple = None) -> int:
@@ -319,7 +145,7 @@ def sync_shop(shop: dict, forced_date: date = None, forced_range: tuple = None) 
     now = datetime.now(timezone.utc)
 
     if forced_date is not None:
-        date_start, date_end = _day_bounds(forced_date)
+        date_start, date_end = chunked_sync.day_bounds(forced_date)
         print(f"[{shop['shop_reference']}] synchro (jour forcé {forced_date.isoformat()}) {date_start.isoformat()} -> {date_end.isoformat()}")
         return _sync_or_backfill(shop, date_start, date_end, "synchro", advance_state=False)
 
@@ -342,7 +168,7 @@ def sync_shop(shop: dict, forced_date: date = None, forced_range: tuple = None) 
         # du cron (30min/1h plus tard) — pas un vrai trou à terme, mais un lancement initial
         # volontairement complet évite ce décalage. Les lancements suivants repartent de
         # last_synced_until, jamais recalés sur minuit.
-        yesterday_start, _ = _day_bounds((now - timedelta(days=1)).date())
+        yesterday_start, _ = chunked_sync.day_bounds((now - timedelta(days=1)).date())
         date_start = yesterday_start
         date_end = now
 
@@ -357,117 +183,6 @@ def backfill_shop(shop: dict, days: int) -> int:
     return _sync_or_backfill(shop, date_start, now, "backfill")
 
 
-def _parse_forced_date(argv: list):
-    """Lit --date JJ-MM-AAAA dans argv, si présent. Retourne un datetime.date ou None."""
-    if "--date" not in argv:
-        return None
-    idx = argv.index("--date")
-    if idx + 1 >= len(argv):
-        raise ValueError("--date requiert une valeur, ex: --date 16-11-2026")
-    raw = argv[idx + 1]
-    try:
-        return datetime.strptime(raw, "%d-%m-%Y").date()
-    except ValueError:
-        raise ValueError(f"Format de date invalide pour --date : {raw!r} — attendu JJ-MM-AAAA (ex: 16-11-2026)")
-
-
-def _parse_single_date_or_datetime(raw: str) -> datetime:
-    """Accepte JJ-MM-AAAA (-> 00:00:00 ce jour-là) ou "JJ-MM-AAAA HH:MM" (heure précise), les
-    deux en UTC. Utilisé par --from/--to pour autoriser une plage exacte à la minute si besoin,
-    tout en restant simple (juste le jour) dans le cas courant."""
-    for fmt in ("%d-%m-%Y %H:%M", "%d-%m-%Y"):
-        try:
-            return datetime.strptime(raw, fmt).replace(tzinfo=timezone.utc)
-        except ValueError:
-            continue
-    raise ValueError(f"Date/heure invalide : {raw!r} — attendu JJ-MM-AAAA ou \"JJ-MM-AAAA HH:MM\"")
-
-
-def _parse_forced_range(argv: list):
-    """Lit --from JJ-MM-AAAA --to JJ-MM-AAAA dans argv (période exacte, par opposition à --date
-    qui ne prend qu'un seul jour complet). Les deux doivent être fournis ensemble. Retourne un
-    tuple (start, end) ou None si ni --from ni --to n'est présent. --to seul vaut la fin de ce
-    jour-là (23:59:59) si donné en JJ-MM-AAAA sans heure — pour que "--from 01-11-2026 --to
-    05-11-2026" couvre bien le 5 novembre en entier, pas seulement jusqu'à son 00:00:00."""
-    has_from = "--from" in argv
-    has_to = "--to" in argv
-    if not has_from and not has_to:
-        return None
-    if has_from != has_to:
-        raise ValueError("--from et --to doivent être fournis ensemble, ex: --from 01-11-2026 --to 05-11-2026")
-
-    idx_from = argv.index("--from")
-    idx_to = argv.index("--to")
-    if idx_from + 1 >= len(argv) or idx_to + 1 >= len(argv):
-        raise ValueError("--from et --to requièrent chacun une valeur, ex: --from 01-11-2026 --to 05-11-2026")
-
-    raw_from = argv[idx_from + 1]
-    raw_to = argv[idx_to + 1]
-    date_start = _parse_single_date_or_datetime(raw_from)
-    date_end = _parse_single_date_or_datetime(raw_to)
-
-    # "--to" donné sans heure (JJ-MM-AAAA seul) -> fin de CE jour-là (23:59:59), pas son début,
-    # sinon "--from 01-11-2026 --to 05-11-2026" exclurait toute la journée du 5.
-    if " " not in raw_to:
-        date_end = date_end + timedelta(days=1) - timedelta(microseconds=1)
-
-    if date_start >= date_end:
-        raise ValueError(f"--from ({raw_from}) doit être strictement avant --to ({raw_to})")
-
-    return date_start, date_end
-
-
-def _parse_shop_filter(argv: list):
-    """Lit --shops 035,110,220 dans argv, si présent. Retourne un set de shop_reference (str),
-    ou None si l'option n'est pas fournie (= tous les magasins de shops.json, comportement
-    inchangé). Les espaces autour des virgules sont tolérés ("035, 110, 220")."""
-    if "--shops" not in argv:
-        return None
-    idx = argv.index("--shops")
-    if idx + 1 >= len(argv):
-        raise ValueError("--shops requiert une valeur, ex: --shops 035,110,220")
-    raw = argv[idx + 1]
-    refs = {r.strip() for r in raw.split(",") if r.strip()}
-    if not refs:
-        raise ValueError("--shops requiert au moins un code magasin, ex: --shops 035,110")
-    return refs
-
-
-def _filter_shops(shops: list, wanted_refs) -> list:
-    """Filtre `shops` (chargés depuis shops.json) sur `wanted_refs` (set de shop_reference, ou
-    None = aucun filtre). Lève une erreur explicite si un code demandé n'existe pas dans
-    shops.json — mieux qu'un silence qui ferait croire à une synchro réussie sur un magasin qui
-    n'a en réalité jamais été traité (faute de frappe sur le code, par exemple)."""
-    if wanted_refs is None:
-        return shops
-    known_refs = {s["shop_reference"] for s in shops}
-    unknown = wanted_refs - known_refs
-    if unknown:
-        raise ValueError(
-            f"Code(s) magasin inconnu(s) dans shops.json : {', '.join(sorted(unknown))} "
-            f"— vérifiez l'orthographe (codes disponibles : {', '.join(sorted(known_refs))})."
-        )
-    return [s for s in shops if s["shop_reference"] in wanted_refs]
-
-
-def _positional_args(argv: list) -> list:
-    """argv sans le mode (sync/backfill) ni les options --flag valeur — pour retrouver le
-    "jours" positionnel de backfill quel que soit l'ordre dans lequel --date/--shops/--from/--to
-    ont été passés (ex: "backfill --shops 035 30" ou "backfill 30 --shops 035" doivent marcher
-    pareil)."""
-    result = []
-    skip_next = False
-    for arg in argv[2:]:
-        if skip_next:
-            skip_next = False
-            continue
-        if arg in ("--date", "--shops", "--from", "--to"):
-            skip_next = True
-            continue
-        result.append(arg)
-    return result
-
-
 def main() -> None:
     if len(sys.argv) < 2 or sys.argv[1] not in ("sync", "backfill"):
         print(
@@ -479,8 +194,8 @@ def main() -> None:
 
     mode = sys.argv[1]
     try:
-        shop_filter = _parse_shop_filter(sys.argv)
-        shops = _filter_shops(load_shops(), shop_filter)
+        shop_filter = chunked_sync.parse_shop_filter(sys.argv)
+        shops = chunked_sync.filter_shops(load_shops(), shop_filter)
     except ValueError as err:
         print(str(err), file=sys.stderr)
         sys.exit(1)
@@ -499,8 +214,8 @@ def main() -> None:
 
         if mode == "sync":
             try:
-                forced_date = _parse_forced_date(sys.argv)
-                forced_range = _parse_forced_range(sys.argv)
+                forced_date = chunked_sync.parse_forced_date(sys.argv)
+                forced_range = chunked_sync.parse_forced_range(sys.argv)
                 if forced_date is not None and forced_range is not None:
                     raise ValueError("--date et --from/--to sont exclusifs : utilisez l'un ou l'autre, pas les deux.")
             except ValueError as err:
@@ -515,7 +230,7 @@ def main() -> None:
                     print(f"[{shop['shop_reference']}] {msg}", file=sys.stderr)
                     logger.record_shop_failed(shop["shop_reference"], msg)
         elif mode == "backfill":
-            positional = _positional_args(sys.argv)
+            positional = chunked_sync.positional_args(sys.argv)
             days = int(positional[0]) if positional else 90
             for shop in shops:
                 try:
