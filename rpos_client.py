@@ -1,0 +1,114 @@
+"""Client HTTP minimal vers l'API RPOS (Prosuma) — même endpoint/format que REASSORT_AUTO
+(backend/src/services/rposClient.js côté Node), réécrit en Python pour un projet autonome qui
+écrit en fichiers plutôt qu'en base.
+
+TLS auto-signé côté RPOS : vérification désactivée volontairement (réseau interne Prosuma,
+jamais exposé publiquement).
+"""
+import time
+import urllib3
+import requests
+from requests.auth import HTTPBasicAuth
+
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+
+PAGE_SIZE = 250
+TIMEOUT_S = 20
+MAX_RETRIES = 3
+
+TRANSIENT_STATUS_CODES = {502, 503, 504}
+
+
+class RposError(Exception):
+    pass
+
+
+def _rpos_get(shop: dict, path: str, params: dict) -> dict:
+    url = shop["base_url"].rstrip("/") + path
+    auth = HTTPBasicAuth(shop["user"], shop["password"])
+
+    last_err = None
+    for attempt in range(1, MAX_RETRIES + 1):
+        try:
+            resp = requests.get(url, params=params, auth=auth, timeout=TIMEOUT_S, verify=False)
+            if resp.status_code in TRANSIENT_STATUS_CODES:
+                raise RposError(f"RPOS {resp.status_code} sur {path} (tentative {attempt})")
+            resp.raise_for_status()
+            return resp.json()
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout, RposError) as err:
+            last_err = err
+            if attempt < MAX_RETRIES:
+                time.sleep(0.5 * attempt)
+                continue
+            raise
+    raise last_err
+
+
+def fetch_shops(server: dict) -> list:
+    """Liste les magasins connus d'un serveur RPOS (utilisé pour résoudre shop_reference ->
+    rpos_shop_id, cf. resolve_shop_id ci-dessous). `server` n'a besoin que de base_url/user/password.
+    """
+    data = _rpos_get(server, "/api/shop/", {"fields": "id,reference,name"})
+    return data.get("results", data if isinstance(data, list) else [])
+
+
+def resolve_shop_id(shop: dict) -> str:
+    """Résout l'UUID RPOS interne ("shop_id", attendu par /api/product_line/?shop=<UUID>) à
+    partir du code magasin humain (shop["shop_reference"], ex: "110") — RPOS n'accepte PAS ce
+    code directement en paramètre "shop", contrairement à ce qu'on pourrait croire : il faut
+    d'abord l'UUID renvoyé par /api/shop/ pour ce magasin, sur ce même serveur RPOS (vérifié dans
+    REASSORT_AUTO : backend/src/services/rposServersService.js, modèle Shop.rposShopId).
+    """
+    shops = fetch_shops(shop)
+    for s in shops:
+        if str(s.get("reference")) == str(shop["shop_reference"]):
+            return s["id"]
+    raise RposError(
+        f"Magasin de référence {shop['shop_reference']!r} introuvable via /api/shop/ sur {shop['base_url']}"
+    )
+
+
+def fetch_product_lines_page(shop: dict, date_start, date_end, page: int) -> dict:
+    """Récupère une seule page de lignes de vente pour un magasin/période donnés.
+
+    shop["shop_id"] doit être l'UUID RPOS (voir resolve_shop_id), jamais le code magasin humain.
+    """
+    fmt = lambda d: d.strftime("%Y-%m-%dT%H:%M:%S")
+    return _rpos_get(shop, "/api/product_line/", {
+        "shop": shop["shop_id"],
+        "date_0": fmt(date_start),
+        "date_1": fmt(date_end),
+        "page": page,
+        "page_size": PAGE_SIZE,
+        "fields": "ean,label_1,quantity,total_incl_tax,total_excl_tax,date,receipt",
+    })
+
+
+def fetch_all_product_lines(shop: dict, date_start, date_end, on_page) -> dict:
+    """Récupère TOUTES les lignes de vente d'un magasin sur une période, en paginant.
+
+    on_page(rows, reported_count) est appelé après chaque page, pour écrire au fur et à mesure
+    sans tout garder en mémoire (utile sur de grosses périodes). reported_count (le "count"
+    renvoyé par RPOS dès la 1ère page, connu avant même la fin de la pagination) permet à
+    l'appelant d'afficher une vraie barre de progression (lignes reçues / total attendu), pas
+    seulement un compteur qui avance sans savoir où s'arrêter.
+
+    Retourne {"total": N, "reported_count": M} — comparé après coup pour une réconciliation
+    (cf. run.py), même principe que la réconciliation de salesSyncJob.js côté REASSORT_AUTO (qui
+    recompare count RPOS vs count local).
+    """
+    page = 1
+    total = 0
+    reported_count = None
+    while True:
+        data = fetch_product_lines_page(shop, date_start, date_end, page)
+        if reported_count is None:
+            reported_count = data.get("count")
+        rows = data.get("results", [])
+        total += len(rows)
+        on_page(rows, reported_count)
+        next_page = data.get("next_page")
+        if not next_page:
+            break
+        page = next_page
+    return {"total": total, "reported_count": reported_count}
