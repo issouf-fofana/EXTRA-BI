@@ -1,0 +1,181 @@
+# rpos-sales-extractor (Python)
+
+Projet autonome, séparé de REASSORT_AUTO : récupère les lignes de vente depuis l'API RPOS
+(Prosuma) et les écrit en fichiers CSV dans un dossier de sortie, au même format que l'export
+natif RPOS déjà consommé par REASSORT_AUTO (`<code_magasin>_statvente-lignes_articles_<date>.csv`).
+
+À déployer sur son propre serveur (proche du réseau RPOS), indépendamment de REASSORT_AUTO.
+
+**Référence rapide de toutes les commandes et arguments disponibles : [COMMANDES.md](COMMANDES.md)**
+
+## Installation
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+cp shops.example.json shops.json   # utilisable tel quel : les 51 magasins Prosuma réels, un par ligne
+cp .env.example .env
+# éditer .env : RPOS_USER / RPOS_PASSWORD (un seul couple valide sur tous les serveurs,
+# même principe que REASSORT_AUTO : backend/.env.example)
+```
+
+`shops.json` ne contient AUCUN secret (ni mot de passe, ni UUID RPOS) — seulement
+`pos_id`/`base_url`/`shop_reference`/`shop_name` par magasin. Les identifiants viennent
+uniquement de `.env`. L'UUID interne que l'API RPOS attend réellement en paramètre `shop=`
+(différent du code magasin "110") est résolu automatiquement au premier appel (via
+`GET /api/shop/` sur chaque serveur) et mis en cache dans `data/shop_id_cache.json`, pour ne
+jamais le redemander ensuite.
+
+## Utilisation
+
+```bash
+# Synchro incrémentale :
+#  - 1er lancement (aucun historique connu) : hier COMPLET (00:00:00) jusqu'à MAINTENANT —
+#    couvre à la fois la journée d'hier entière et les heures déjà écoulées aujourd'hui avant ce
+#    lancement (pensé pour le démarrage d'un cron en prod, pour ne rater aucune heure)
+#  - lancements suivants : reprend depuis la dernière synchro réussie (- 30 min de recouvrement)
+#    jusqu'à l'instant présent
+python src/run.py sync
+
+# Force la récupération d'UNE journée calendaire précise et complète (00:00:00 à 23:59:59),
+# sans toucher à l'état de synchro incrémentale normal (n'avance jamais last_synced_until) —
+# utile pour rejouer un jour précis après un incident, sans désynchroniser le cron habituel.
+python src/run.py sync --date 16-11-2026
+
+# Backfill historique (90 jours par défaut) : N derniers jours jusqu'à l'instant du lancement
+python src/run.py backfill 90
+
+# Force la récupération d'une plage exacte (JJ-MM-AAAA, ou "JJ-MM-AAAA HH:MM" pour une heure
+# précise), sans toucher à l'état de synchro incrémentale normal — exclusif avec --date
+python src/run.py sync --from 01-11-2026 --to 05-11-2026
+```
+
+### Limiter à un ou plusieurs magasins précis (`--shops`)
+
+Par défaut, `sync` et `backfill` traitent tous les magasins de `shops.json` (51 magasins). Pour
+n'en traiter que quelques-uns, ajoutez `--shops` avec les codes magasin séparés par des
+virgules :
+
+```bash
+# Un seul magasin
+python src/run.py sync --shops 035
+
+# Plusieurs magasins
+python src/run.py sync --shops 035,110,220
+
+# Combinable avec --date et avec le backfill
+python src/run.py sync --date 16-11-2026 --shops 035
+python src/run.py backfill 30 --shops 035,110
+```
+
+Un code magasin inconnu (faute de frappe) fait échouer immédiatement avec un message explicite,
+plutôt que de silencieusement ne rien traiter.
+
+Les fichiers CSV sont écrits dans `data/output/` (configurable via la variable d'environnement
+`OUTPUT_DIR`).
+
+### Copie automatique vers une destination externe
+
+Si `EXPORT_DEST_DIR` est renseigné dans `.env` (ex: un partage SMB déjà monté manuellement sur
+le serveur, comme `smb://10.0.70.169/share/FOFANA` monté sur `/mnt/fofana` — le montage est fait
+côté système, pas par ce projet), chaque fichier CSV produit y est automatiquement copié en plus
+de `OUTPUT_DIR`, dès qu'une tranche réussit. Laisser `EXPORT_DEST_DIR` vide désactive cette copie
+(comportement par défaut). Cette valeur peut être changée à tout moment dans `.env`, sans
+redéployer le code — elle est relue à chaque lancement.
+
+Une destination non accessible (ex: partage non monté) ne fait JAMAIS échouer la récupération
+RPOS elle-même — seul un avertissement est affiché, le CSV local reste disponible dans
+`OUTPUT_DIR`.
+
+Une fois les CSV disponibles (localement ou sur la destination externe), ils peuvent être
+importés dans REASSORT_AUTO (`SALES_FILES_DIR` côté REASSORT_AUTO, ou dépôt manuel via l'UI
+Paramètres > Fichiers de ventes).
+
+## Synchro périodique (prod)
+
+### Linux (cron)
+
+Planifiez `python src/run.py sync` via cron sur le serveur hébergeant ce projet — toutes les
+30 minutes, par exemple :
+
+```cron
+*/30 * * * * cd /chemin/vers/rpos-sales-extractor && .venv/bin/python src/run.py sync >> logs/sync.log 2>&1
+```
+
+Ou toutes les heures :
+
+```cron
+0 * * * * cd /chemin/vers/rpos-sales-extractor && .venv/bin/python src/run.py sync >> logs/sync.log 2>&1
+```
+
+### Windows (Planificateur de tâches)
+
+Le code fonctionne identique sur Windows (testé compatible : chemins `os.path.join`, SMTP via
+`smtplib` plutôt que `sendmail`/Postfix, voir section Logs ci-dessous). Seule la planification
+change — `cron` n'existe pas sur Windows, utilisez le **Planificateur de tâches** :
+
+```powershell
+# Créer une tâche qui tourne toutes les 30 minutes (PowerShell, à exécuter en administrateur)
+$action = New-ScheduledTaskAction -Execute "C:\chemin\vers\rpos-sales-extractor\.venv\Scripts\python.exe" `
+  -Argument "src\run.py sync" -WorkingDirectory "C:\chemin\vers\rpos-sales-extractor"
+$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 30)
+Register-ScheduledTask -TaskName "rpos-sales-extractor-sync" -Action $action -Trigger $trigger
+```
+
+Ou via l'interface graphique : `taskschd.msc` → Créer une tâche de base → Déclencheur "Tous les
+jours, répéter toutes les 30 minutes" → Action "Démarrer un programme" → Programme
+`C:\chemin\vers\rpos-sales-extractor\.venv\Scripts\python.exe`, arguments `src\run.py sync`,
+dossier de démarrage `C:\chemin\vers\rpos-sales-extractor`.
+
+Installation sur Windows : identique à la section Installation ci-dessus, avec
+`.venv\Scripts\activate` au lieu de `source .venv/bin/activate` pour activer l'environnement
+virtuel.
+
+Aucune configuration supplémentaire n'est nécessaire côté logique : la reprise incrémentale
+(`last_synced_until - 30 min`) s'occupe automatiquement de ne récupérer que les nouvelles ventes
+à chaque passage, avec un recouvrement de 30 min pour ne jamais perdre une vente à la frontière
+entre deux passages — identique sur Linux et Windows.
+
+## Logs et email de suivi
+
+Chaque exécution écrit automatiquement un fichier de log horodaté dans `logs/` (ex:
+`logs/sync_2026-11-17T11-18-44.log`), avec le détail complet et un résumé final (magasins OK,
+total de lignes, magasins en échec, durée). Ceci s'ajoute à la sortie console/cron existante,
+sans la remplacer.
+
+Pour recevoir un email à CHAQUE exécution, confirmant que la synchro a bien tourné — succès ou
+échec — renseignez un serveur SMTP dans `.env` (via `smtplib`, fonctionne identique sur Linux et
+Windows ; pas besoin de Postfix/sendmail installé localement, un compte Gmail/Outlook/autre
+fournisseur SMTP convient) :
+
+```bash
+# Dans .env
+ALERT_EMAIL_TO="toi@exemple.com"
+SMTP_HOST="smtp.exemple.com"
+SMTP_PORT="587"
+SMTP_USER="compte@exemple.com"
+SMTP_PASSWORD="motdepasse"
+SMTP_USE_TLS="true"
+```
+
+Le sujet de l'email dit clairement "OK" ou "ÉCHEC", avec le détail de chaque erreur s'il y en a
+et le chemin du fichier de log complet. Laisser `ALERT_EMAIL_TO` ou `SMTP_HOST` vide désactive
+tout envoi (comportement par défaut).
+
+## Tests
+
+```bash
+# Tests unitaires + intégration (faux serveur RPOS local, pas besoin d'accès réseau réel)
+python -m unittest discover -s tests -v
+
+# Vérification du vrai CLI (python src/run.py sync) en conditions proches du réel
+python tests/manual_cli_check.py
+```
+
+## Notes
+
+- `.env` contient les mots de passe en clair — ne jamais le committer (déjà dans `.gitignore`).
+- Le TLS auto-signé de RPOS est accepté tel quel (réseau interne Prosuma, jamais exposé publiquement).
+- Ce projet n'écrit jamais dans la base de données de REASSORT_AUTO — uniquement des fichiers CSV
+  à transférer manuellement ou par un script de copie séparé.

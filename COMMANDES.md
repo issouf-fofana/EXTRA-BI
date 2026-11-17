@@ -1,0 +1,150 @@
+# Toutes les commandes et arguments
+
+Référence rapide — tous les arguments disponibles pour `python src/run.py`, en un seul endroit.
+
+## Les 2 modes
+
+| Mode | Rôle |
+|---|---|
+| `sync` | Synchro incrémentale, à relancer régulièrement (cron) |
+| `backfill [jours]` | Récupère un historique de N jours en une fois (défaut 90) |
+
+## Tous les arguments (`--option valeur`)
+
+| Argument | S'applique à | Valeur attendue | Effet |
+|---|---|---|---|
+| `--date` | `sync` uniquement | `JJ-MM-AAAA` (ex: `16-11-2026`) | Force UNE journée calendaire précise et complète (00h00 à 23h59:59), sans toucher à l'état de synchro normale |
+| `--from` + `--to` | `sync` uniquement | `JJ-MM-AAAA` chacun (ou `"JJ-MM-AAAA HH:MM"` pour une heure précise) | Force une PÉRIODE exacte (date de début → date de fin), sans toucher à l'état de synchro normale. `--to` en jour seul couvre toute cette journée (jusqu'à 23h59:59) |
+| `--shops` | `sync` et `backfill` | codes séparés par des virgules (ex: `035,110,220`) | Limite le traitement à ces magasins précis au lieu de tous |
+
+**Pour tous les magasins** : ne mets simplement **pas** `--shops` — c'est le comportement par défaut (les 51 magasins de `shops.json`).
+
+`--date` et `--from`/`--to` sont exclusifs (un seul des deux à la fois) : `--date` pour un seul
+jour, `--from`/`--to` pour une période de plusieurs jours (ou une plage à l'heure précise).
+
+## Logs et email de suivi
+
+- **Chaque exécution** (`sync` ou `backfill`) écrit un fichier de log horodaté dans `logs/`
+  (ex: `logs/sync_2026-11-17T11-18-44.log`), en plus de la sortie console normale — jamais à sa
+  place. Ce fichier contient tout ce qui s'affiche (avec un horodatage de démarrage) et se
+  termine par un résumé : nombre de magasins OK, total de lignes, liste des magasins en échec
+  avec leur message d'erreur, durée totale.
+- **Email envoyé à CHAQUE exécution** (via SMTP — `smtplib`, fonctionne identique sur Linux et
+  Windows) — configurable avec `ALERT_EMAIL_TO` + `SMTP_HOST`/`SMTP_PORT`/`SMTP_USER`/
+  `SMTP_PASSWORD`/`SMTP_USE_TLS` dans `.env` :
+  - **Envoyé que ce soit un succès ou un échec** — le but est de confirmer que la synchro a bien
+    tourné, pas seulement d'alerter en cas de problème.
+  - Sujet clair : `[rpos-sales-extractor] OK — N magasin(s) synchronisé(s)` ou
+    `[rpos-sales-extractor] ÉCHEC — N magasin(s) en échec`.
+  - Contient : le statut (OK/ÉCHEC), le résumé des magasins OK/en échec, le détail de chaque
+    erreur, et le chemin complet du fichier de log pour investigation.
+  - `ALERT_EMAIL_TO` ou `SMTP_HOST` vide (défaut) = aucun envoi, comportement inchangé.
+  - Un échec d'envoi d'email (ex: serveur SMTP inaccessible) n'affecte jamais la synchro RPOS
+    elle-même, seulement un avertissement de plus.
+
+## Un seul fichier final par magasin
+
+En interne, une grosse période est découpée en tranches d'1 jour (`CHUNK_DAYS`) pour la
+robustesse (retry/réconciliation/reprise par tranche en cas d'échec — cf. "Ce qui N'A PAS encore
+été fait" plus bas et HANDOFF.md pour le détail). **Mais à la fin, une fois toutes les tranches
+réussies, elles sont automatiquement fusionnées en UN SEUL fichier CSV par magasin et par
+exécution** (demande explicite du 2026-11-17 : "a la fin je dois avoir un seul fichier pour
+chaque mag pas plusieur") — jamais plusieurs fichiers pour un même magasin dans `OUTPUT_DIR`.
+
+Les fichiers de tranche intermédiaires (`.chunk_<magasin>_<hash>_<n>.csv`, cachés) sont
+automatiquement supprimés après la fusion. S'ils restent visibles dans `OUTPUT_DIR`, c'est
+qu'une tranche a échoué et que la période n'est pas encore entièrement acquise — ils seront
+fusionnés (et supprimés) dès que la reprise aura terminé la période avec succès.
+
+## Ce qui s'affiche pendant l'exécution
+
+- **Au tout début** : si `EXPORT_DEST_DIR` est configuré ou non dans `.env`, et où les CSV iront.
+- **Pendant chaque tranche** (1 jour), en terminal interactif : une vraie barre de progression
+  mise à jour à chaque page reçue, ex: `[035] tranche 0 [████████░░░░░░░░░░░] 42% (3600/8658)` —
+  RPOS annonce le nombre total de lignes dès la première page, ce qui permet d'afficher un vrai
+  pourcentage. **Aucune barre si la sortie est redirigée vers un fichier** (cron, `>> log.txt`) :
+  elle produirait des milliers de lignes illisibles dans ce cas, donc désactivée automatiquement.
+- **À la fin de chaque tranche** : le total de lignes de cette tranche (fichier de tranche
+  temporaire, pas encore le fichier final).
+- **Une fois TOUTES les tranches réussies** : le total de lignes au total et le chemin du
+  fichier final unique (fusionné), pour ce magasin.
+- **Après la fusion, si au moins 1 ligne** et si `EXPORT_DEST_DIR` est configuré : une ligne
+  confirmant la copie du fichier final vers cette destination (ou un avertissement si la copie
+  échoue — ça n'arrête jamais la récupération RPOS elle-même).
+- **À la toute fin** : un résumé des magasins en échec, s'il y en a.
+
+## Combinaisons possibles
+
+```bash
+# --- Synchro normale (cron), TOUS les magasins ---
+python src/run.py sync
+
+# --- Synchro normale, UN magasin seulement ---
+python src/run.py sync --shops 035
+
+# --- Synchro normale, PLUSIEURS magasins ---
+python src/run.py sync --shops 035,110,220
+
+# --- Rejouer UN jour précis, tous les magasins ---
+python src/run.py sync --date 16-11-2026
+
+# --- Rejouer UN jour précis, UN magasin seulement ---
+python src/run.py sync --date 16-11-2026 --shops 035
+
+# --- Rejouer UN jour précis, plusieurs magasins ---
+python src/run.py sync --date 16-11-2026 --shops 035,110
+
+# --- Rejouer UNE PÉRIODE précise (date de début -> date de fin), tous les magasins ---
+python src/run.py sync --from 01-11-2026 --to 05-11-2026
+
+# --- Même période, un magasin seulement ---
+python src/run.py sync --from 01-11-2026 --to 05-11-2026 --shops 035
+
+# --- Même période, avec une heure précise de début/fin (pas juste le jour) ---
+python src/run.py sync --from "01-11-2026 08:00" --to "01-11-2026 14:30"
+
+# --- Backfill 90 jours (défaut), tous les magasins ---
+python src/run.py backfill
+
+# --- Backfill N jours, tous les magasins ---
+python src/run.py backfill 30
+
+# --- Backfill N jours, un ou plusieurs magasins ---
+python src/run.py backfill 30 --shops 035
+python src/run.py backfill 30 --shops 035,110
+
+# --shops peut être avant ou après le nombre de jours, les deux marchent :
+python src/run.py backfill --shops 035 30
+python src/run.py backfill 30 --shops 035
+```
+
+## Variables d'environnement (`.env`, pas des arguments de ligne de commande)
+
+| Variable | Rôle | Défaut si absente |
+|---|---|---|
+| `RPOS_USER` | Identifiant RPOS (obligatoire) | — |
+| `RPOS_PASSWORD` | Mot de passe RPOS (obligatoire) | — |
+| `EXPORT_DEST_DIR` | Dossier où copier automatiquement chaque CSV en plus de `OUTPUT_DIR` (ex: partage SMB déjà monté) | vide = pas de copie |
+| `OUTPUT_DIR` | Dossier où les CSV sont écrits | `data/output/` |
+| `SYNC_STATE_FILE` | Fichier d'état de synchro (usage interne/tests) | `data/sync_state.json` |
+| `SHOP_ID_CACHE_FILE` | Cache UUID RPOS par magasin (usage interne/tests) | `data/shop_id_cache.json` |
+| `ALERT_EMAIL_TO` | Adresse qui reçoit un email à chaque exécution (succès ou échec) | vide = pas d'email |
+| `SMTP_HOST` | Serveur SMTP pour l'envoi d'email (requis avec `ALERT_EMAIL_TO`) | vide = pas d'email |
+| `SMTP_PORT` | Port SMTP | `587` |
+| `SMTP_USER` | Identifiant SMTP (si authentification requise) | vide = pas d'authentification |
+| `SMTP_PASSWORD` | Mot de passe SMTP | — |
+| `SMTP_FROM` | Adresse d'expéditeur affichée | `SMTP_USER`, sinon générée automatiquement |
+| `SMTP_USE_TLS` | Active STARTTLS | `true` |
+| `LOGS_DIR` | Dossier des fichiers de log horodatés (usage interne/tests) | `logs/` |
+
+Ces variables se changent dans `.env`, jamais en argument de commande — et peuvent être
+modifiées à tout moment sans toucher au code, elles sont relues à chaque lancement.
+
+## Erreurs explicites
+
+- Code magasin inconnu dans `--shops` → erreur immédiate qui liste tous les codes valides.
+- `--date` mal formaté → erreur immédiate qui précise le format attendu.
+- `--from` sans `--to` (ou l'inverse) → erreur immédiate (les deux doivent être fournis ensemble).
+- `--from` postérieur ou égal à `--to` → erreur immédiate.
+- `--date` ET `--from`/`--to` en même temps → erreur immédiate (exclusifs).
+- `RPOS_USER`/`RPOS_PASSWORD` manquants dans `.env` → erreur immédiate.

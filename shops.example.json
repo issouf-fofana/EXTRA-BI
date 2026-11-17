@@ -1,0 +1,308 @@
+[
+  {
+    "pos_id": "pos1",
+    "base_url": "https://pos1-prod-prosuma.prosuma.pos",
+    "shop_reference": "050",
+    "shop_name": "CASH CENTER ZONE 4"
+  },
+  {
+    "pos_id": "pos1",
+    "base_url": "https://pos1-prod-prosuma.prosuma.pos",
+    "shop_reference": "110",
+    "shop_name": "SUPER U VALLON"
+  },
+  {
+    "pos_id": "pos2",
+    "base_url": "https://pos2-prod-prosuma.prosuma.pos",
+    "shop_reference": "120",
+    "shop_name": "MANDARINE GOLF"
+  },
+  {
+    "pos_id": "pos2",
+    "base_url": "https://pos2-prod-prosuma.prosuma.pos",
+    "shop_reference": "281",
+    "shop_name": "CASINO MANDARINE ANGRE"
+  },
+  {
+    "pos_id": "pos2",
+    "base_url": "https://pos2-prod-prosuma.prosuma.pos",
+    "shop_reference": "294",
+    "shop_name": "CASINO MANDARINE RIVIERA 4"
+  },
+  {
+    "pos_id": "pos3",
+    "base_url": "https://pos3-prod-prosuma.prosuma.pos",
+    "shop_reference": "230",
+    "shop_name": "HYPER CASINO PRIMA"
+  },
+  {
+    "pos_id": "pos4",
+    "base_url": "https://pos4-prod-prosuma.prosuma.pos",
+    "shop_reference": "035",
+    "shop_name": "HYPER HAYAT"
+  },
+  {
+    "pos_id": "pos5",
+    "base_url": "https://pos5-prod-prosuma.prosuma.pos",
+    "shop_reference": "100",
+    "shop_name": "CASINO 2 PLATEAUX"
+  },
+  {
+    "pos_id": "pos6",
+    "base_url": "https://pos6-prod-prosuma.prosuma.pos",
+    "shop_reference": "220",
+    "shop_name": "SUPER U PLATEAU"
+  },
+  {
+    "pos_id": "pos7",
+    "base_url": "https://pos7-prod-prosuma.prosuma.pos",
+    "shop_reference": "235",
+    "shop_name": "SUPER U DJIBI"
+  },
+  {
+    "pos_id": "pos8",
+    "base_url": "https://pos8-prod-prosuma.prosuma.pos",
+    "shop_reference": "240",
+    "shop_name": "FNAC CAP SUD"
+  },
+  {
+    "pos_id": "pos8",
+    "base_url": "https://pos8-prod-prosuma.prosuma.pos",
+    "shop_reference": "245",
+    "shop_name": "FNAC CAP NORD"
+  },
+  {
+    "pos_id": "pos8",
+    "base_url": "https://pos8-prod-prosuma.prosuma.pos",
+    "shop_reference": "250",
+    "shop_name": "GIFI Z4"
+  },
+  {
+    "pos_id": "pos8",
+    "base_url": "https://pos8-prod-prosuma.prosuma.pos",
+    "shop_reference": "261",
+    "shop_name": "MONOP COCODY"
+  },
+  {
+    "pos_id": "pos9",
+    "base_url": "https://pos9-prod-prosuma.prosuma.pos",
+    "shop_reference": "080",
+    "shop_name": "MANDARINE MARCORY"
+  },
+  {
+    "pos_id": "pos9",
+    "base_url": "https://pos9-prod-prosuma.prosuma.pos",
+    "shop_reference": "291",
+    "shop_name": "MANDARINE DANGA"
+  },
+  {
+    "pos_id": "pos9",
+    "base_url": "https://pos9-prod-prosuma.prosuma.pos",
+    "shop_reference": "292",
+    "shop_name": "MANDARINE KOUMASSI"
+  },
+  {
+    "pos_id": "pos9",
+    "base_url": "https://pos9-prod-prosuma.prosuma.pos",
+    "shop_reference": "293",
+    "shop_name": "MANDARINE AMBASSADE CHINE"
+  },
+  {
+    "pos_id": "pos10",
+    "base_url": "https://pos10-prod-prosuma.prosuma.pos",
+    "shop_reference": "290",
+    "shop_name": "MANDARINE BIETRY"
+  },
+  {
+    "pos_id": "pos11",
+    "base_url": "https://pos11-prod-prosuma.prosuma.pos",
+    "shop_reference": "295",
+    "shop_name": "CASINO ALLABRA"
+  },
+  {
+    "pos_id": "pos12",
+    "base_url": "https://pos12-prod-prosuma.prosuma.pos",
+    "shop_reference": "301",
+    "shop_name": "S2P SOCOCE ZONE 3"
+  },
+  {
+    "pos_id": "pos12",
+    "base_url": "https://pos12-prod-prosuma.prosuma.pos",
+    "shop_reference": "305",
+    "shop_name": "S2P SOCOCE RUE DES JARDINS"
+  },
+  {
+    "pos_id": "pos12",
+    "base_url": "https://pos12-prod-prosuma.prosuma.pos",
+    "shop_reference": "308",
+    "shop_name": "S2P SOCOCE ABOBO"
+  },
+  {
+    "pos_id": "pos12",
+    "base_url": "https://pos12-prod-prosuma.prosuma.pos",
+    "shop_reference": "311",
+    "shop_name": "SOCOCE CHATEAU EAU"
+  },
+  {
+    "pos_id": "pos13",
+    "base_url": "https://pos13-prod-prosuma.prosuma.pos",
+    "shop_reference": "302",
+    "shop_name": "S2P HYPER U"
+  },
+  {
+    "pos_id": "pos14",
+    "base_url": "https://pos14-prod-prosuma.prosuma.pos",
+    "shop_reference": "304",
+    "shop_name": "S2P SOCOCE DALOA"
+  },
+  {
+    "pos_id": "pos14",
+    "base_url": "https://pos14-prod-prosuma.prosuma.pos",
+    "shop_reference": "306",
+    "shop_name": "S2P SOCOCE YAMOUSSOKRO"
+  },
+  {
+    "pos_id": "pos14",
+    "base_url": "https://pos14-prod-prosuma.prosuma.pos",
+    "shop_reference": "310",
+    "shop_name": "S2P ECOMARCHE SAN PEDRO"
+  },
+  {
+    "pos_id": "pos14",
+    "base_url": "https://pos14-prod-prosuma.prosuma.pos",
+    "shop_reference": "313",
+    "shop_name": "S2P SOCOCE ANANI"
+  },
+  {
+    "pos_id": "pos15",
+    "base_url": "https://pos15-prod-prosuma.prosuma.pos",
+    "shop_reference": "303",
+    "shop_name": "S2P SOCOCE BOUAKE"
+  },
+  {
+    "pos_id": "pos15",
+    "base_url": "https://pos15-prod-prosuma.prosuma.pos",
+    "shop_reference": "307",
+    "shop_name": "S2P SOCOCE GAGNOA"
+  },
+  {
+    "pos_id": "pos15",
+    "base_url": "https://pos15-prod-prosuma.prosuma.pos",
+    "shop_reference": "309",
+    "shop_name": "S2P SUPERETTE SOCOCE BOUAKE"
+  },
+  {
+    "pos_id": "pos15",
+    "base_url": "https://pos15-prod-prosuma.prosuma.pos",
+    "shop_reference": "312",
+    "shop_name": "S2P SOCOCE RIVIERA"
+  },
+  {
+    "pos_id": "pos16",
+    "base_url": "https://pos16-prod-prosuma.prosuma.pos",
+    "shop_reference": "371",
+    "shop_name": "CASH IVOIRE ANANERAIE"
+  },
+  {
+    "pos_id": "pos16",
+    "base_url": "https://pos16-prod-prosuma.prosuma.pos",
+    "shop_reference": "412",
+    "shop_name": "CASH IVOIRE DOKUI"
+  },
+  {
+    "pos_id": "pos16",
+    "base_url": "https://pos16-prod-prosuma.prosuma.pos",
+    "shop_reference": "414",
+    "shop_name": "CASH IVOIRE U PORT-BOUËT"
+  },
+  {
+    "pos_id": "pos16",
+    "base_url": "https://pos16-prod-prosuma.prosuma.pos",
+    "shop_reference": "415",
+    "shop_name": "CASH IVOIRE U M'BADON"
+  },
+  {
+    "pos_id": "pos16",
+    "base_url": "https://pos16-prod-prosuma.prosuma.pos",
+    "shop_reference": "416",
+    "shop_name": "CASH IVOIRE U LATRILLE"
+  },
+  {
+    "pos_id": "pos16",
+    "base_url": "https://pos16-prod-prosuma.prosuma.pos",
+    "shop_reference": "417",
+    "shop_name": "CASH IVOIRE U BINGERVILLE"
+  },
+  {
+    "pos_id": "pos17",
+    "base_url": "https://pos17-prod-prosuma.prosuma.pos",
+    "shop_reference": "353",
+    "shop_name": "CASH IVOIRE U ANGRE"
+  },
+  {
+    "pos_id": "pos17",
+    "base_url": "https://pos17-prod-prosuma.prosuma.pos",
+    "shop_reference": "356",
+    "shop_name": "CASH IVOIRE U COCODY"
+  },
+  {
+    "pos_id": "pos17",
+    "base_url": "https://pos17-prod-prosuma.prosuma.pos",
+    "shop_reference": "364",
+    "shop_name": "CASH IVOIRE U 7 DECEMBRE"
+  },
+  {
+    "pos_id": "pos17",
+    "base_url": "https://pos17-prod-prosuma.prosuma.pos",
+    "shop_reference": "410",
+    "shop_name": "CASH IVOIRE U BESSIKOI"
+  },
+  {
+    "pos_id": "pos17",
+    "base_url": "https://pos17-prod-prosuma.prosuma.pos",
+    "shop_reference": "411",
+    "shop_name": "CASH IVOIRE U ANTENNE"
+  },
+  {
+    "pos_id": "pos17",
+    "base_url": "https://pos17-prod-prosuma.prosuma.pos",
+    "shop_reference": "413",
+    "shop_name": "CASH IVOIRE U AGOUTI"
+  },
+  {
+    "pos_id": "pos18",
+    "base_url": "https://pos18-prod-prosuma.prosuma.pos",
+    "shop_reference": "354",
+    "shop_name": "CASH IVOIRE U TOITS ROUGES"
+  },
+  {
+    "pos_id": "pos18",
+    "base_url": "https://pos18-prod-prosuma.prosuma.pos",
+    "shop_reference": "357",
+    "shop_name": "CASH IVOIRE U REMBLAIS"
+  },
+  {
+    "pos_id": "pos18",
+    "base_url": "https://pos18-prod-prosuma.prosuma.pos",
+    "shop_reference": "368",
+    "shop_name": "CASH IVOIRE U SADIGUIBA"
+  },
+  {
+    "pos_id": "pos18",
+    "base_url": "https://pos18-prod-prosuma.prosuma.pos",
+    "shop_reference": "372",
+    "shop_name": "CASH IVOIRE U MAROC"
+  },
+  {
+    "pos_id": "pos18",
+    "base_url": "https://pos18-prod-prosuma.prosuma.pos",
+    "shop_reference": "376",
+    "shop_name": "CASH IVOIRE U SICOGI ANGRE"
+  },
+  {
+    "pos_id": "pos18",
+    "base_url": "https://pos18-prod-prosuma.prosuma.pos",
+    "shop_reference": "378",
+    "shop_name": "CASH IVOIRE DJE KONAN"
+  }
+]

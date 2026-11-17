@@ -1,0 +1,93 @@
+"""Vérifie run_logger.py (log fichier horodaté + résumé structuré, demande explicite du
+2026-11-17 : "je dois voir les log aussi... je logger tout").
+"""
+import os
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+import run_logger
+
+
+class TestRunLogger(unittest.TestCase):
+    def test_writes_log_file_with_printed_content(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(run_logger, "LOGS_DIR", tmp):
+                with run_logger.RunLogger("sync") as logger:
+                    print("ligne de test")
+
+                self.assertTrue(os.path.exists(logger.file_path))
+                with open(logger.file_path, encoding="utf-8") as f:
+                    content = f.read()
+                self.assertIn("ligne de test", content)
+                self.assertIn("=== Démarrage", content)
+                self.assertIn("=== Résumé ===", content)
+
+    def test_print_still_goes_to_real_stdout(self):
+        # Le logger ne doit JAMAIS remplacer la sortie console — seulement la dupliquer.
+        import io
+        captured = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(run_logger, "LOGS_DIR", tmp), \
+                 mock.patch("sys.stdout", captured):
+                # Le logger capture sys.stdout à l'entrée du `with` — on doit donc patcher
+                # AVANT, pour que _real_stdout pointe vers notre buffer capturé.
+                with run_logger.RunLogger("sync") as logger:
+                    print("visible aussi en console")
+        self.assertIn("visible aussi en console", captured.getvalue())
+
+    def test_summary_lists_ok_and_failed_shops(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(run_logger, "LOGS_DIR", tmp):
+                with run_logger.RunLogger("sync") as logger:
+                    logger.record_shop_ok("035", 150)
+                    logger.record_shop_ok("110", 300)
+                    logger.record_shop_failed("412", "RPOS timeout")
+
+                self.assertFalse(logger.has_errors() is False and len(logger.failed_shops) > 0)
+                self.assertTrue(logger.has_errors())
+                with open(logger.file_path, encoding="utf-8") as f:
+                    content = f.read()
+                self.assertIn("Magasins OK : 2", content)
+                self.assertIn("450 ligne(s)", content)  # 150 + 300
+                self.assertIn("Magasins EN ÉCHEC : 1", content)
+                self.assertIn("[412] RPOS timeout", content)
+
+    def test_no_errors_when_all_shops_ok(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(run_logger, "LOGS_DIR", tmp):
+                with run_logger.RunLogger("sync") as logger:
+                    logger.record_shop_ok("035", 10)
+                self.assertFalse(logger.has_errors())
+
+    def test_email_body_contains_log_path_and_failures(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(run_logger, "LOGS_DIR", tmp):
+                with run_logger.RunLogger("backfill") as logger:
+                    logger.record_shop_failed("050", "erreur réseau")
+                body = logger.render_email_body()
+        self.assertIn("050", body)
+        self.assertIn("erreur réseau", body)
+        self.assertIn(logger.file_path, body)
+        self.assertIn("Statut : ÉCHEC", body)
+
+    def test_email_body_shows_ok_status_on_success(self):
+        # Demande explicite du 2026-11-17 : "le mail etre en cas de success et echec le but est
+        # de voir si l'execution est passer ou pas" — le corps de l'email doit clairement dire
+        # "OK" quand tout s'est bien passé, pas seulement lister des erreurs.
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(run_logger, "LOGS_DIR", tmp):
+                with run_logger.RunLogger("sync") as logger:
+                    logger.record_shop_ok("035", 150)
+                    logger.record_shop_ok("110", 300)
+                body = logger.render_email_body()
+        self.assertIn("Statut : OK", body)
+        self.assertIn("Magasins OK : 2", body)
+        self.assertIn("450 ligne(s)", body)
+        self.assertIn("Magasins EN ÉCHEC : 0", body)
+
+
+if __name__ == "__main__":
+    unittest.main()

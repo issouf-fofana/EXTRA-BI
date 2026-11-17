@@ -1,0 +1,102 @@
+"""Faux serveur RPOS minimal pour tester rpos_client.py et run.py bout en bout, sans dépendre
+d'un vrai serveur RPOS. Reproduit le format de pagination maison observé côté REASSORT_AUTO :
+{"count": N, "next_page": n|null, "results": [...]}.
+"""
+import base64
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import urlparse, parse_qs
+
+VALID_USER = "testuser"
+VALID_PASSWORD = "testpass"
+PAGE_SIZE = 250
+
+
+class FakeRposHandler(BaseHTTPRequestHandler):
+    # Toutes les lignes de vente disponibles côté serveur de test, injectées par le test.
+    all_rows = []
+    # Magasins connus de ce serveur ({id, reference, name}), pour /api/shop/ — reproduit la
+    # distinction réelle entre code humain ("reference") et UUID interne ("id") que
+    # /api/product_line/?shop= attend, cf. rpos_client.resolve_shop_id.
+    shops = [{"id": "uuid-test-shop", "reference": "TEST", "name": "Magasin de test"}]
+    # Dernier paramètre "shop" effectivement reçu sur /api/product_line/ — permet aux tests de
+    # vérifier qu'on envoie bien l'UUID, jamais le code humain.
+    last_shop_param = None
+    # Nombre de pages à servir normalement avant de simuler une coupure réseau (500) — pour
+    # tester le comportement sur un échec EN COURS de pagination, pas seulement avant la
+    # première requête. None = jamais de coupure.
+    fail_after_page = None
+    # Nombre de requêtes déjà servies sur /api/product_line/ (toutes pages confondues) —
+    # remis à 0 à chaque start_fake_server, incrémenté à chaque requête reçue.
+    request_count = 0
+    # Si fixé, le "count" annoncé dans la réponse diffère volontairement du nombre réel de
+    # lignes servies — pour tester la détection de réconciliation côté run.py.
+    fake_reported_count = None
+
+    def log_message(self, fmt, *args):
+        pass  # silence les logs HTTP pendant les tests
+
+    def do_GET(self):
+        auth = self.headers.get("Authorization", "")
+        expected = "Basic " + base64.b64encode(f"{VALID_USER}:{VALID_PASSWORD}".encode()).decode()
+        if auth != expected:
+            self.send_response(401)
+            self.end_headers()
+            return
+
+        parsed = urlparse(self.path)
+        qs = parse_qs(parsed.query)
+
+        if parsed.path == "/api/shop/":
+            body = json.dumps({"count": len(type(self).shops), "next_page": None, "results": type(self).shops}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+            return
+
+        if parsed.path != "/api/product_line/":
+            self.send_response(404)
+            self.end_headers()
+            return
+
+        type(self).last_shop_param = qs.get("shop", [None])[0]
+        type(self).request_count += 1
+
+        if type(self).fail_after_page is not None and type(self).request_count > type(self).fail_after_page:
+            # Simule une coupure réseau/serveur EN COURS de pagination, pas avant la première
+            # page — c'est le cas réel qu'on veut couvrir (fichier déjà partiellement écrit).
+            self.send_response(500)
+            self.end_headers()
+            return
+
+        page = int(qs.get("page", ["1"])[0])
+        rows = type(self).all_rows
+        start = (page - 1) * PAGE_SIZE
+        end = start + PAGE_SIZE
+        page_rows = rows[start:end]
+        next_page = page + 1 if end < len(rows) else None
+
+        count = type(self).fake_reported_count if type(self).fake_reported_count is not None else len(rows)
+        body = json.dumps({"count": count, "next_page": next_page, "results": page_rows}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def start_fake_server(rows: list, shops: list = None, fail_after_page: int = None, fake_reported_count: int = None) -> tuple:
+    """Démarre le faux serveur sur un port libre, dans un thread. Retourne (server, base_url)."""
+    FakeRposHandler.all_rows = rows
+    if shops is not None:
+        FakeRposHandler.shops = shops
+    FakeRposHandler.last_shop_param = None
+    FakeRposHandler.fail_after_page = fail_after_page
+    FakeRposHandler.request_count = 0
+    FakeRposHandler.fake_reported_count = fake_reported_count
+    server = HTTPServer(("127.0.0.1", 0), FakeRposHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    port = server.server_address[1]
+    return server, f"http://127.0.0.1:{port}"

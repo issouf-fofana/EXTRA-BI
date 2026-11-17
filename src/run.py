@@ -44,6 +44,7 @@ from run_logger import RunLogger
 import mailer
 
 BASE_DIR = os.path.join(os.path.dirname(__file__), "..")
+load_dotenv(os.path.join(BASE_DIR, ".env"))
 OUTPUT_DIR = os.environ.get("OUTPUT_DIR", os.path.join(BASE_DIR, "data", "output"))
 OVERLAP_MINUTES = 30  # même marge de sécurité que REASSORT_AUTO, pour ne jamais perdre de ventes à la frontière de fenêtre
 
@@ -63,8 +64,6 @@ MAX_SHOP_ATTEMPTS = 3
 # mag comment il gere ?" — avant ce découpage, toute la période était retéléchargée à chaque
 # tentative, ce qui pouvait ne jamais réussir sur un gros volume).
 CHUNK_DAYS = 1
-
-load_dotenv(os.path.join(BASE_DIR, ".env"))
 
 
 def load_shops() -> list:

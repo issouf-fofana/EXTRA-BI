@@ -1,0 +1,101 @@
+"""Test de bout en bout : fait tourner run.sync_shop() contre le faux serveur RPOS, vérifie que
+le fichier CSV de sortie est bien écrit avec les bonnes lignes et que l'état de synchro avance.
+"""
+import os
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from unittest import mock
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+import run as run_module
+import sync_state
+from fake_rpos_server import start_fake_server, VALID_USER, VALID_PASSWORD
+
+
+def make_rows(n: int) -> list:
+    return [
+        {
+            "ean": f"EAN{i}",
+            "label_1": f"ARTICLE {i}",
+            "quantity": "1",
+            "total_excl_tax": "100.00",
+            "total_incl_tax": "118.00",
+            "date": "2026-11-17T10:00:00",
+        }
+        for i in range(n)
+    ]
+
+
+class TestRunEndToEnd(unittest.TestCase):
+    def test_sync_shop_writes_csv_and_advances_state(self):
+        server, base_url = start_fake_server(make_rows(5))
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                state_file = os.path.join(tmp, "sync_state.json")
+                output_dir = os.path.join(tmp, "output")
+                with mock.patch.object(sync_state, "STATE_FILE", state_file), \
+                     mock.patch.object(run_module, "OUTPUT_DIR", output_dir):
+                    shop = {
+                        "shop_id": "1", "shop_reference": "035",
+                        "base_url": base_url, "user": VALID_USER, "password": VALID_PASSWORD,
+                    }
+                    self.assertIsNone(sync_state.get_last_synced_until("035"))
+
+                    run_module.sync_shop(shop)
+
+                    # Le 1er lancement couvre hier COMPLET + aujourd'hui jusqu'à maintenant,
+                    # possiblement plusieurs tranches internes (1 ou 2, selon l'heure du test),
+                    # mais fusionnées en UN SEUL fichier final (demande explicite du 2026-11-17).
+                    files = [f for f in os.listdir(output_dir) if not f.startswith(".")]
+                    self.assertEqual(len(files), 1)
+                    with open(os.path.join(output_dir, files[0]), newline="", encoding="utf-8") as f:
+                        content = f.read()
+                    self.assertGreaterEqual(content.count("EAN0"), 1)
+                    self.assertGreaterEqual(content.count("EAN4"), 1)
+                    self.assertEqual(content.count("EAN;Libellé produit"), 1)  # un seul header, pas un par tranche
+
+                    # L'état de synchro a bien avancé pour ce magasin
+                    self.assertIsNotNone(sync_state.get_last_synced_until("035"))
+
+                    # Un second passage repart de l'état précédent (incrémental), pas de crash.
+                    # Même seconde que le premier passage dans ce test -> même nom de fichier
+                    # (horodatage à la seconde), donc on vérifie juste l'absence de crash et que
+                    # l'état de synchro a bien avancé, plutôt que le nombre de fichiers distincts.
+                    previous_state = sync_state.get_last_synced_until("035")
+                    run_module.sync_shop(shop)
+                    self.assertGreaterEqual(sync_state.get_last_synced_until("035"), previous_state)
+                    self.assertGreaterEqual(len(os.listdir(output_dir)), 1)
+        finally:
+            server.shutdown()
+
+    def test_backfill_shop(self):
+        server, base_url = start_fake_server(make_rows(10))
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                state_file = os.path.join(tmp, "sync_state.json")
+                output_dir = os.path.join(tmp, "output")
+                with mock.patch.object(sync_state, "STATE_FILE", state_file), \
+                     mock.patch.object(run_module, "OUTPUT_DIR", output_dir):
+                    shop = {
+                        "shop_id": "1", "shop_reference": "110",
+                        "base_url": base_url, "user": VALID_USER, "password": VALID_PASSWORD,
+                    }
+                    run_module.backfill_shop(shop, days=30)
+                    # Avec CHUNK_DAYS=1, un backfill de 30 jours produit 30 tranches internes,
+                    # mais fusionnées en UN SEUL fichier final (demande explicite du 2026-11-17 :
+                    # "a la fin je dois avoir un seul fichier pour chaque mag pas plusieur") — le
+                    # faux serveur de test renvoie les mêmes 10 lignes pour chaque tranche
+                    # puisqu'il ne filtre pas par date, donc 300 lignes de données au total.
+                    files = [f for f in os.listdir(output_dir) if not f.startswith(".")]
+                    self.assertEqual(len(files), 1)
+                    with open(os.path.join(output_dir, files[0]), newline="", encoding="utf-8") as f:
+                        content = f.read()
+                    self.assertEqual(content.count("EAN"), 301)  # 30 tranches x 10 lignes + 1 header unique
+        finally:
+            server.shutdown()
+
+
+if __name__ == "__main__":
+    unittest.main()
