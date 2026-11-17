@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""Point d'entrée pour les mouvements de stock RPOS (/api/stock_move/) — même surface CLI que
+run.py (lignes de vente), TOUS les types de mouvement confondus par exécution (le type devient
+une colonne du CSV, pas un filtre de requête) :
+  python src/run_stock.py sync                  — incrémental (à relancer périodiquement, ex: cron)
+  python src/run_stock.py sync --date JJ-MM-AAAA — force UNE journée calendaire précise
+  python src/run_stock.py sync --from JJ-MM-AAAA --to JJ-MM-AAAA — force une période exacte
+  python src/run_stock.py backfill [jours]       — historique (défaut 90 jours)
+  --shops 035,110,220                            — limite le traitement à ces magasins précis
+
+Utilise les mêmes shops.json/.env que run.py (RPOS_USER/RPOS_PASSWORD, OUTPUT_DIR,
+EXPORT_DEST_DIR, etc.) mais un fichier d'état de synchro SÉPARÉ (data/sync_state_stock.json) —
+la progression de la synchro des ventes et celle des mouvements de stock pour un même magasin
+sont deux flux indépendants, qui ne doivent jamais s'écraser mutuellement.
+"""
+import os
+import sys
+from datetime import date, datetime, timedelta, timezone
+
+from dotenv import load_dotenv
+
+sys.path.insert(0, os.path.dirname(__file__))
+
+BASE_DIR = os.path.join(os.path.dirname(__file__), "..")
+load_dotenv(os.path.join(BASE_DIR, ".env"))
+
+# Doit être fixé AVANT `import sync_state` : sync_state.py lit SYNC_STATE_FILE au moment de
+# l'import (STATE_FILE = os.environ.get(...) au niveau module). setdefault() pour ne pas écraser
+# une valeur déjà explicitement fournie par l'environnement (ex: tests).
+os.environ.setdefault("SYNC_STATE_FILE", os.path.join(BASE_DIR, "data", "sync_state_stock.json"))
+
+from rpos_client import fetch_all_stock_moves, RposError
+from stock_csv_writer import write_rows
+from shops import load_shops as _load_shops, ensure_shop_id
+import chunked_sync
+import sync_state
+import export_dest
+import progress_bar
+from run_logger import RunLogger
+import mailer
+
+OUTPUT_DIR = os.environ.get("OUTPUT_DIR", os.path.join(BASE_DIR, "data", "output"))
+OVERLAP_MINUTES = 30  # même marge de sécurité que run.py, pour ne jamais perdre de mouvement à la frontière de fenêtre
+MAX_SHOP_ATTEMPTS = chunked_sync.MAX_SHOP_ATTEMPTS
+CHUNK_DAYS = 1  # même principe que run.py : découpage pour robustesse/reprise sur gros volume
+
+
+def load_shops() -> list:
+    return _load_shops(BASE_DIR)
+
+
+def output_file_name(shop: dict, date_end: datetime) -> str:
+    """Nom du fichier CSV FINAL pour une exécution (un seul par magasin, tous types de mouvement
+    confondus, même si plusieurs tranches internes ont été nécessaires)."""
+    stamp = date_end.strftime("%Y-%m-%dT%H-%M-%S")
+    return os.path.join(OUTPUT_DIR, f"{shop['shop_reference']}_mouvements-stock_{stamp}.csv")
+
+
+def _fetch_and_write(shop: dict, date_start: datetime, date_end: datetime, final_path: str, chunk_index: int = None) -> dict:
+    """Même garantie atomique que run.py::_fetch_and_write — fichier final uniquement si
+    l'écriture complète a réussi, jamais un fichier .part exposé comme résultat."""
+    partial_path = final_path + ".part"
+    if os.path.exists(partial_path):
+        os.remove(partial_path)
+
+    prefix = f"[{shop['shop_reference']}] tranche {chunk_index} " if chunk_index is not None else f"[{shop['shop_reference']}] "
+    running_total = 0
+
+    def on_page(rows, reported_count):
+        nonlocal running_total
+        write_rows(partial_path, rows, append=True)
+        running_total += len(rows)
+        progress_bar.render(running_total, reported_count, prefix)
+
+    try:
+        result = fetch_all_stock_moves(shop, date_start, date_end, on_page)
+    finally:
+        progress_bar.finish()
+
+    reported = result.get("reported_count")
+    total = result["total"]
+    if reported is not None and total != reported:
+        os.remove(partial_path)
+        raise RposError(
+            f"Réconciliation échouée : RPOS annonçait {reported} ligne(s), {total} reçue(s) et écrite(s)."
+        )
+
+    if total > 0:
+        os.replace(partial_path, final_path)
+    elif os.path.exists(partial_path):
+        os.remove(partial_path)
+
+    return result
+
+
+def _sync_or_backfill(shop: dict, date_start: datetime, date_end: datetime, label: str, advance_state: bool = True) -> int:
+    return chunked_sync.sync_or_backfill(
+        shop, date_start, date_end, label, OUTPUT_DIR, _fetch_and_write, output_file_name,
+        CHUNK_DAYS, advance_state=advance_state,
+    )
+
+
+def sync_shop(shop: dict, forced_date: date = None, forced_range: tuple = None) -> int:
+    """Même logique que run.py::sync_shop — voir ce fichier pour le détail des règles de reprise
+    (overlap, premier lancement = hier complet + aujourd'hui, --date/--from/--to n'avancent
+    jamais last_synced_until)."""
+    now = datetime.now(timezone.utc)
+
+    if forced_date is not None:
+        date_start, date_end = chunked_sync.day_bounds(forced_date)
+        print(f"[{shop['shop_reference']}] synchro stock (jour forcé {forced_date.isoformat()}) {date_start.isoformat()} -> {date_end.isoformat()}")
+        return _sync_or_backfill(shop, date_start, date_end, "synchro", advance_state=False)
+
+    if forced_range is not None:
+        date_start, date_end = forced_range
+        print(f"[{shop['shop_reference']}] synchro stock (période forcée) {date_start.isoformat()} -> {date_end.isoformat()}")
+        return _sync_or_backfill(shop, date_start, date_end, "synchro", advance_state=False)
+
+    last = sync_state.get_last_synced_until(shop["shop_reference"])
+    if last:
+        date_start = last - timedelta(minutes=OVERLAP_MINUTES)
+        date_end = now
+    else:
+        yesterday_start, _ = chunked_sync.day_bounds((now - timedelta(days=1)).date())
+        date_start = yesterday_start
+        date_end = now
+
+    print(f"[{shop['shop_reference']}] synchro stock {date_start.isoformat()} -> {date_end.isoformat()}")
+    return _sync_or_backfill(shop, date_start, date_end, "synchro", advance_state=True)
+
+
+def backfill_shop(shop: dict, days: int) -> int:
+    now = datetime.now(timezone.utc)
+    date_start = now - timedelta(days=days)
+    print(f"[{shop['shop_reference']}] backfill stock {days}j : {date_start.isoformat()} -> {now.isoformat()}")
+    return _sync_or_backfill(shop, date_start, now, "backfill")
+
+
+def main() -> None:
+    if len(sys.argv) < 2 or sys.argv[1] not in ("sync", "backfill"):
+        print(
+            "Usage : python src/run_stock.py sync [--date JJ-MM-AAAA | --from JJ-MM-AAAA --to JJ-MM-AAAA] [--shops 035,110]"
+            " | backfill [jours] [--shops 035,110]",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    mode = sys.argv[1]
+    log_mode = f"stock_{mode}"
+    try:
+        shop_filter = chunked_sync.parse_shop_filter(sys.argv)
+        shops = chunked_sync.filter_shops(load_shops(), shop_filter)
+    except ValueError as err:
+        print(str(err), file=sys.stderr)
+        sys.exit(1)
+    os.makedirs(OUTPUT_DIR, exist_ok=True)
+
+    with RunLogger(log_mode) as logger:
+        print(f"Log complet de cette exécution : {logger.file_path}")
+
+        if export_dest.is_configured():
+            print(f"Destination externe configurée : les CSV seront aussi copiés vers {os.environ.get('EXPORT_DEST_DIR')}")
+        else:
+            print("Aucune destination externe configurée (EXPORT_DEST_DIR vide dans .env) — les CSV resteront uniquement dans " + OUTPUT_DIR)
+
+        if mode == "sync":
+            try:
+                forced_date = chunked_sync.parse_forced_date(sys.argv)
+                forced_range = chunked_sync.parse_forced_range(sys.argv)
+                if forced_date is not None and forced_range is not None:
+                    raise ValueError("--date et --from/--to sont exclusifs : utilisez l'un ou l'autre, pas les deux.")
+            except ValueError as err:
+                print(str(err), file=sys.stderr)
+                sys.exit(1)
+            for shop in shops:
+                try:
+                    total = sync_shop(ensure_shop_id(shop), forced_date=forced_date, forced_range=forced_range)
+                    logger.record_shop_ok(shop["shop_reference"], total)
+                except Exception as err:
+                    msg = f"ÉCHEC définitif après {MAX_SHOP_ATTEMPTS} tentative(s) : {err}"
+                    print(f"[{shop['shop_reference']}] {msg}", file=sys.stderr)
+                    logger.record_shop_failed(shop["shop_reference"], msg)
+        elif mode == "backfill":
+            positional = chunked_sync.positional_args(sys.argv)
+            days = int(positional[0]) if positional else 90
+            for shop in shops:
+                try:
+                    total = backfill_shop(ensure_shop_id(shop), days)
+                    logger.record_shop_ok(shop["shop_reference"], total)
+                except Exception as err:
+                    msg = f"ÉCHEC définitif après {MAX_SHOP_ATTEMPTS} tentative(s) : {err}"
+                    print(f"[{shop['shop_reference']}] {msg}", file=sys.stderr)
+                    logger.record_shop_failed(shop["shop_reference"], msg)
+
+        failing = sync_state.get_failing_shops()
+        if failing:
+            print(f"\n⚠ Magasin(s) en échec (dernière tentative) : {', '.join(failing)}", file=sys.stderr)
+
+        if mailer.is_configured():
+            try:
+                if logger.has_errors():
+                    subject = f"[rpos-stock-extractor] ÉCHEC — {len(logger.failed_shops)} magasin(s) en échec ({mode})"
+                else:
+                    subject = f"[rpos-stock-extractor] OK — {len(logger.ok_shops)} magasin(s) synchronisé(s) ({mode})"
+                mailer.send_alert(subject, logger.render_email_body())
+                print("Email envoyé.")
+            except Exception as mail_err:
+                print(f"⚠ Échec de l'envoi de l'email : {mail_err}", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

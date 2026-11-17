@@ -163,13 +163,37 @@ Le sujet de l'email dit clairement "OK" ou "ÉCHEC", avec le détail de chaque e
 et le chemin du fichier de log complet. Laisser `ALERT_EMAIL_TO` ou `SMTP_HOST` vide désactive
 tout envoi (comportement par défaut).
 
+## Mouvements de stock (`run_stock.py`)
+
+En plus des lignes de vente, `src/run_stock.py` synchronise les mouvements de stock RPOS
+(`/api/stock_move/` — arrivages, casse, inventaire, vente, etc., voir `STOCK_MOVE_TYPES` dans
+`src/stock_csv_writer.py`). Même surface CLI que `run.py`, mêmes `shops.json`/`.env`
+(`RPOS_USER`/`RPOS_PASSWORD`/`OUTPUT_DIR`/`EXPORT_DEST_DIR`/logs/email), mais :
+
+- **Tous les types de mouvement sont récupérés à chaque synchro**, dans un seul CSV par magasin
+  — le type (code + libellé humain) est une colonne du fichier, pas un filtre de requête.
+- **État de synchro séparé** : `data/sync_state_stock.json` (au lieu de `data/sync_state.json`)
+  — la progression de la synchro des ventes et celle des mouvements de stock pour un même
+  magasin sont deux flux indépendants, qui ne s'écrasent jamais mutuellement.
+- Fichiers nommés `{code_magasin}_mouvements-stock_{horodatage}.csv`.
+- Emails préfixés `[rpos-stock-extractor]` (au lieu de `[rpos-sales-extractor]`) pour les
+  distinguer dans la boîte mail si les deux tournent en cron sur le même serveur.
+
+```bash
+python src/run_stock.py sync
+python src/run_stock.py sync --date 16-11-2026
+python src/run_stock.py sync --from 01-11-2026 --to 05-11-2026
+python src/run_stock.py backfill 90
+python src/run_stock.py sync --shops 035,110
+```
+
 ## Tests
 
 ```bash
 # Tests unitaires + intégration (faux serveur RPOS local, pas besoin d'accès réseau réel)
 python -m unittest discover -s tests -v
 
-# Vérification du vrai CLI (python src/run.py sync) en conditions proches du réel
+# Vérification du vrai CLI ventes (python src/run.py sync) en conditions proches du réel
 python tests/manual_cli_check.py
 ```
 

@@ -112,3 +112,50 @@ def fetch_all_product_lines(shop: dict, date_start, date_end, on_page) -> dict:
             break
         page = next_page
     return {"total": total, "reported_count": reported_count}
+
+
+STOCK_MOVE_PAGE_SIZE = 1000
+
+
+def fetch_stock_move_page(shop: dict, date_start, date_end, page: int, page_size: int = STOCK_MOVE_PAGE_SIZE) -> dict:
+    """Récupère une seule page de mouvements de stock pour un magasin/période donnés, TOUS types
+    confondus (pas de filtre stock_move_type dans la requête — le type est une colonne du CSV de
+    sortie, pas un critère de filtrage, cf. run_stock.py). shop["shop_id"] doit être l'UUID RPOS
+    (voir resolve_shop_id), jamais le code magasin humain.
+    """
+    fmt = lambda d: d.strftime("%Y-%m-%dT%H:%M:%S")
+    return _rpos_get(shop, "/api/stock_move/", {
+        "shop": shop["shop_id"],
+        "date_0": fmt(date_start),
+        "date_1": fmt(date_end),
+        "page": page,
+        "page_size": page_size,
+    })
+
+
+def fetch_all_stock_moves(shop: dict, date_start, date_end, on_page) -> dict:
+    """Récupère TOUS les mouvements de stock d'un magasin sur une période, en paginant.
+
+    Contrairement à /api/product_line/ (qui annonce la page suivante via "next_page"),
+    /api/stock_move/ ne documente pas ce champ — la pagination s'arrête quand une page renvoie
+    moins de résultats que page_size (même logique, validée en pratique, que
+    MOUV_STOCK/api_ventes_article.py:_get_mouvements_for_product).
+
+    Même contrat que fetch_all_product_lines (on_page(rows, reported_count), retourne
+    {"total": N, "reported_count": M}) pour rester interchangeable côté chunked_sync.py.
+    """
+    page = 1
+    total = 0
+    reported_count = None
+    page_size = STOCK_MOVE_PAGE_SIZE
+    while True:
+        data = fetch_stock_move_page(shop, date_start, date_end, page, page_size=page_size)
+        if reported_count is None:
+            reported_count = data.get("count")
+        rows = data.get("results", [])
+        total += len(rows)
+        on_page(rows, reported_count)
+        if len(rows) < page_size:
+            break
+        page += 1
+    return {"total": total, "reported_count": reported_count}

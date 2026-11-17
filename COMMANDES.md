@@ -1,6 +1,12 @@
 # Toutes les commandes et arguments
 
-Référence rapide — tous les arguments disponibles pour `python src/run.py`, en un seul endroit.
+Référence rapide — tous les arguments disponibles pour `python src/run.py` (lignes de vente).
+
+**`python src/run_stock.py` (mouvements de stock) a exactement les mêmes modes et arguments** —
+tout ce qui suit s'applique identiquement, en remplaçant `run.py` par `run_stock.py`. Seules
+différences : fichier d'état de synchro séparé (`data/sync_state_stock.json`), nom de fichier de
+sortie (`{magasin}_mouvements-stock_{horodatage}.csv`), et préfixe d'email
+(`[rpos-stock-extractor]`). Voir le README pour le détail.
 
 ## Les 2 modes
 

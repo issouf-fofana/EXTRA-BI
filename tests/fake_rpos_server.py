@@ -33,6 +33,12 @@ class FakeRposHandler(BaseHTTPRequestHandler):
     # Si fixé, le "count" annoncé dans la réponse diffère volontairement du nombre réel de
     # lignes servies — pour tester la détection de réconciliation côté run.py.
     fake_reported_count = None
+    # Lignes de mouvements de stock disponibles pour /api/stock_move/, injectées par le test.
+    # Pagination SANS next_page (contrairement à /api/product_line/) — arrêt sur
+    # len(results) < page_size, cf. rpos_client.fetch_all_stock_moves.
+    all_stock_moves = []
+    stock_move_page_size = 1000
+    last_stock_move_params = None
 
     def log_message(self, fmt, *args):
         pass  # silence les logs HTTP pendant les tests
@@ -50,6 +56,24 @@ class FakeRposHandler(BaseHTTPRequestHandler):
 
         if parsed.path == "/api/shop/":
             body = json.dumps({"count": len(type(self).shops), "next_page": None, "results": type(self).shops}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+            return
+
+        if parsed.path == "/api/stock_move/":
+            type(self).last_stock_move_params = qs
+            page = int(qs.get("page", ["1"])[0])
+            # page_size vient du CLIENT (comme un vrai serveur RPOS) ; stock_move_page_size n'est
+            # qu'un plafond optionnel côté test pour forcer des petites pages sans changer le
+            # client (simule un serveur qui tronque les grosses demandes).
+            page_size = min(int(qs.get("page_size", [str(type(self).stock_move_page_size)])[0]), type(self).stock_move_page_size)
+            rows = type(self).all_stock_moves
+            start = (page - 1) * page_size
+            end = start + page_size
+            page_rows = rows[start:end]
+            body = json.dumps({"count": len(rows), "results": page_rows}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
@@ -86,7 +110,9 @@ class FakeRposHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-def start_fake_server(rows: list, shops: list = None, fail_after_page: int = None, fake_reported_count: int = None) -> tuple:
+def start_fake_server(rows: list, shops: list = None, fail_after_page: int = None,
+                       fake_reported_count: int = None, stock_moves: list = None,
+                       stock_move_page_size: int = None) -> tuple:
     """Démarre le faux serveur sur un port libre, dans un thread. Retourne (server, base_url)."""
     FakeRposHandler.all_rows = rows
     if shops is not None:
@@ -95,6 +121,10 @@ def start_fake_server(rows: list, shops: list = None, fail_after_page: int = Non
     FakeRposHandler.fail_after_page = fail_after_page
     FakeRposHandler.request_count = 0
     FakeRposHandler.fake_reported_count = fake_reported_count
+    FakeRposHandler.all_stock_moves = stock_moves if stock_moves is not None else []
+    if stock_move_page_size is not None:
+        FakeRposHandler.stock_move_page_size = stock_move_page_size
+    FakeRposHandler.last_stock_move_params = None
     server = HTTPServer(("127.0.0.1", 0), FakeRposHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
