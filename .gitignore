@@ -6,3 +6,4 @@ shops.json
 data/
 logs/
 config.env
+.claude

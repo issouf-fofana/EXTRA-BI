@@ -166,12 +166,14 @@ tout envoi (comportement par défaut).
 ## Mouvements de stock (`run_stock.py`)
 
 En plus des lignes de vente, `src/run_stock.py` synchronise les mouvements de stock RPOS
-(`/api/stock_move/` — arrivages, casse, inventaire, vente, etc., voir `STOCK_MOVE_TYPES` dans
-`src/stock_csv_writer.py`). Même surface CLI que `run.py`, mêmes `shops.json`/`.env`
-(`RPOS_USER`/`RPOS_PASSWORD`/`OUTPUT_DIR`/`EXPORT_DEST_DIR`/logs/email), mais :
+(`/api/stock_move/` — arrivages, casse, inventaire, vente, etc.). Même surface CLI que `run.py`,
+mêmes `shops.json`/`.env` (`RPOS_USER`/`RPOS_PASSWORD`/`EXPORT_DEST_DIR`/logs/email), mais :
 
 - **Tous les types de mouvement sont récupérés à chaque synchro**, dans un seul CSV par magasin
-  — le type (code + libellé humain) est une colonne du fichier, pas un filtre de requête.
+  — le type (code + libellé humain, fourni directement par l'API) est une colonne du fichier,
+  pas un filtre de requête.
+- **Dossier de sortie séparé des ventes** : `STOCK_OUTPUT_DIR` dans `.env` (si vide, retombe sur
+  `OUTPUT_DIR` et les deux types de CSV cohabitent dans le même dossier).
 - **État de synchro séparé** : `data/sync_state_stock.json` (au lieu de `data/sync_state.json`)
   — la progression de la synchro des ventes et celle des mouvements de stock pour un même
   magasin sont deux flux indépendants, qui ne s'écrasent jamais mutuellement.

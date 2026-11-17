@@ -39,7 +39,10 @@ import progress_bar
 from run_logger import RunLogger
 import mailer
 
-OUTPUT_DIR = os.environ.get("OUTPUT_DIR", os.path.join(BASE_DIR, "data", "output"))
+# STOCK_OUTPUT_DIR a priorité : dossier dédié aux mouvements de stock, séparé des ventes
+# (OUTPUT_DIR), pour ne pas mélanger les deux types de CSV dans le même dossier. Si absente,
+# retombe sur OUTPUT_DIR (comportement historique, les deux types de CSV cohabitent).
+OUTPUT_DIR = os.environ.get("STOCK_OUTPUT_DIR") or os.environ.get("OUTPUT_DIR", os.path.join(BASE_DIR, "data", "output"))
 OVERLAP_MINUTES = 30  # même marge de sécurité que run.py, pour ne jamais perdre de mouvement à la frontière de fenêtre
 MAX_SHOP_ATTEMPTS = chunked_sync.MAX_SHOP_ATTEMPTS
 CHUNK_DAYS = 1  # même principe que run.py : découpage pour robustesse/reprise sur gros volume
