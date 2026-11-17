@@ -22,9 +22,11 @@ def make_moves(n: int) -> list:
             "product_ean": f"EAN{i}",
             "product_label_1": f"ARTICLE {i}",
             "stock_move_type": 10 if i % 2 == 0 else 1,
+            "stock_move_type_label": "Casse" if i % 2 == 0 else "Vente",
             "quantity": "2",
             "previous_quantity": "10",
             "date": "2026-11-17T10:00:00",
+            "selling_price": "500.00",
             "comment": "",
         }
         for i in range(n)

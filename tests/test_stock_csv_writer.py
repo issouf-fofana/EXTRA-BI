@@ -14,8 +14,10 @@ class TestStockCsvWriter(unittest.TestCase):
             path = os.path.join(tmp, "out.csv")
             stock_csv_writer.write_rows(path, [{
                 "product_ean": "123456", "product_label_1": "Article Test",
-                "stock_move_type": 10, "quantity": "5", "previous_quantity": "20",
-                "date": "2026-11-17T10:00:00", "comment": "cassé en rayon",
+                "stock_move_type": 10, "stock_move_type_label": "Casse",
+                "quantity": "5", "previous_quantity": "20",
+                "date": "2026-11-17T10:00:00.278425", "selling_price": "500.00",
+                "comment": "cassé en rayon",
             }])
             with open(path, encoding="utf-8", newline="") as f:
                 content = f.read()
@@ -23,10 +25,10 @@ class TestStockCsvWriter(unittest.TestCase):
             self.assertEqual(lines[0], ";".join(stock_csv_writer.HEADER))
             self.assertIn("123456", lines[1])
             self.assertIn("Article Test", lines[1])
-            self.assertIn("Casse", lines[1])  # libellé humain du type 10
-            self.assertIn("2026-11-17 10:00:00", lines[1])  # T remplacé par espace
+            self.assertIn("Casse", lines[1])
+            self.assertIn("2026-11-17 10:00:00", lines[1])  # T remplacé par espace, microsecondes tronquées
 
-    def test_unknown_type_code_does_not_crash(self):
+    def test_missing_type_label_does_not_crash(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "out.csv")
             stock_csv_writer.write_rows(path, [{
@@ -35,12 +37,13 @@ class TestStockCsvWriter(unittest.TestCase):
             }])
             with open(path, encoding="utf-8") as f:
                 content = f.read()
-            self.assertIn("Inconnu", content)
+            self.assertIn("999", content)  # le code est écrit même si pas de libellé fourni par l'API
 
     def test_append_does_not_repeat_header(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "out.csv")
             row = {"product_ean": "1", "product_label_1": "X", "stock_move_type": 1,
+                   "stock_move_type_label": "Vente",
                    "quantity": "1", "previous_quantity": "0", "date": "2026-11-17T10:00:00"}
             stock_csv_writer.write_rows(path, [row], append=True)
             stock_csv_writer.write_rows(path, [row], append=True)
