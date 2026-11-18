@@ -36,6 +36,16 @@ def is_configured() -> bool:
     return all(os.environ.get(name, "").strip() for name in required)
 
 
+def check_connection() -> None:
+    """Valide la configuration DB en ouvrant puis fermant une connexion réelle — à appeler une
+    fois au démarrage de run.py (pas à chaque tranche) pour échouer vite et clairement (driver
+    ODBC manquant, mauvais mot de passe, serveur injoignable, DB_DRIVER mal orthographié) plutôt
+    que de découvrir le problème au milieu de la première synchro, après avoir déjà interrogé
+    RPOS et écrit un CSV pour rien. Lève l'exception telle quelle (message pyodbc déjà clair)."""
+    conn = _connection()
+    conn.close()
+
+
 def _connection():
     """Connexion pyodbc fraîche à chaque appel — pas de handle partagé entre tranches/magasins,
     même principe que sync_state.py/shop_id_cache.py qui rouvrent leur fichier à chaque appel."""
@@ -62,6 +72,10 @@ def _table_name() -> str:
     return "[" + raw.replace("]", "]]") + "]"
 
 
+# executemany plutôt qu'un execute() par ligne : un aller-retour réseau par ligne rendrait la
+# synchro d'un magasin à plusieurs milliers de lignes/jour nettement plus lente que l'écriture
+# CSV équivalente (observé en conditions réelles : magasins à 800-1200+ lignes/tranche). pyodbc
+# regroupe executemany en un seul batch côté driver quand fast_executemany est activé.
 _INSERT_SQL_TEMPLATE = """
 INSERT INTO {table} (shop_reference, pos_id, receipt, ean, label_1, quantity, total_excl_tax, total_incl_tax, sale_date)
 SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
@@ -70,6 +84,8 @@ WHERE NOT EXISTS (
     WHERE receipt = ? AND ean = ? AND shop_reference = ?
 );
 """
+
+_COUNT_SQL_TEMPLATE = "SELECT COUNT(*) FROM {table} WHERE shop_reference = ?;"
 
 
 def _format_sale_date(raw):
@@ -115,36 +131,71 @@ def _ensure_table_exists(conn) -> None:
     _table_ensured = True
 
 
+def _split_valid_rows(rows: list) -> tuple:
+    """Sépare les lignes insérables (receipt ET ean non vides — les deux colonnes sont NOT NULL
+    et forment une partie de la clé anti-doublon, une ligne sans l'un des deux n'a pas d'identité
+    fiable pour éviter les doublons) des lignes à ignorer côté DB (remises, frais, lignes RPOS
+    sans article associé, ...). Ces lignes restent dans le CSV comme avant — seule l'insertion
+    DB les exclut, pour ne jamais faire échouer toute une tranche à cause d'une poignée de
+    lignes RPOS "sans ticket"."""
+    valid, skipped = [], 0
+    for row in rows:
+        receipt = row.get("receipt")
+        ean = row.get("ean")
+        if receipt and str(receipt).strip() and ean and str(ean).strip():
+            valid.append(row)
+        else:
+            skipped += 1
+    return valid, skipped
+
+
 def insert_rows(shop_reference: str, pos_id: str, rows: list) -> int:
     """Insère `rows` (dicts bruts RPOS : ean, label_1, quantity, total_incl_tax,
-    total_excl_tax, date, receipt) pour un magasin donné, dans une seule transaction. Ignore
-    silencieusement les lignes déjà présentes (même receipt+ean+shop_reference). Lève une
-    exception si l'insertion échoue (connexion, requête, ...) — l'appelant (run.py) doit traiter
-    ça comme un échec de tranche ordinaire (retry via chunked_sync). Retourne le nombre de
-    lignes effectivement insérées (hors doublons ignorés par le WHERE NOT EXISTS)."""
-    if not rows:
+    total_excl_tax, date, receipt) pour un magasin donné, dans une seule transaction. Les lignes
+    sans receipt ou sans ean sont silencieusement exclues de l'insertion DB (cf.
+    _split_valid_rows) — elles restent dans le CSV, qui n'a pas cette contrainte. Ignore aussi
+    les lignes déjà présentes (même receipt+ean+shop_reference). Lève une exception si
+    l'insertion échoue pour une autre raison (connexion, requête, ...) — l'appelant (run.py) doit
+    traiter ça comme un échec de tranche ordinaire (retry via chunked_sync). Retourne le nombre
+    de lignes effectivement insérées (hors doublons et hors lignes exclues)."""
+    valid_rows, _skipped_invalid = _split_valid_rows(rows)
+    if not valid_rows:
         return 0
 
     sql = _INSERT_SQL_TEMPLATE.format(table=_table_name())
+    count_sql = _COUNT_SQL_TEMPLATE.format(table=_table_name())
     conn = _connection()
     try:
         _ensure_table_exists(conn)
         cursor = conn.cursor()
-        inserted = 0
-        for row in rows:
+        try:
+            cursor.fast_executemany = True
+        except AttributeError:
+            pass  # driver/version sans fast_executemany : fonctionne quand même, juste plus lent
+
+        # Compte avant/après plutôt que cursor.rowcount : rowcount n'est pas fiable pour un
+        # INSERT...SELECT...WHERE conditionnel sur tous les drivers ODBC (certains renvoient -1
+        # systématiquement), ce qui ferait silencieusement sous-compter les lignes insérées.
+        cursor.execute(count_sql, (shop_reference,))
+        count_before = cursor.fetchone()[0]
+
+        params_list = []
+        for row in valid_rows:
             receipt = row.get("receipt")
             ean = row.get("ean")
-            params = (
+            params_list.append((
                 shop_reference, pos_id, receipt, ean, row.get("label_1"),
                 row.get("quantity"), row.get("total_excl_tax"), row.get("total_incl_tax"),
                 _format_sale_date(row.get("date")),
                 receipt, ean, shop_reference,
-            )
-            cursor.execute(sql, params)
-            if cursor.rowcount and cursor.rowcount > 0:
-                inserted += 1
+            ))
+        cursor.executemany(sql, params_list)
+
+        cursor.execute(count_sql, (shop_reference,))
+        count_after = cursor.fetchone()[0]
+
         conn.commit()
-        return inserted
+        return count_after - count_before
     except Exception:
         conn.rollback()
         raise

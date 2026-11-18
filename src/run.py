@@ -226,6 +226,21 @@ def main() -> None:
         else:
             print("Aucune destination externe configurée (EXPORT_DEST_DIR vide dans .env) — les CSV resteront uniquement dans " + OUTPUT_DIR)
 
+        # Valide la config DB (connexion réelle) UNE SEULE FOIS ici, au tout début — plutôt que
+        # de le découvrir au milieu de la première tranche de synchro, après avoir déjà interrogé
+        # RPOS et écrit un CSV pour rien. Un échec ici (driver ODBC manquant, mauvais mot de
+        # passe, serveur injoignable) arrête tout de suite avec un message clair, pas noyé dans
+        # les erreurs RPOS des tranches.
+        if db_writer.is_configured():
+            try:
+                db_writer.check_connection()
+                print(f"Base SQL Server configurée : les ventes seront aussi insérées dans {os.environ.get('DB_NAME')}.{os.environ.get('DB_TABLE', 'ventes_asten_2026')}")
+            except Exception as db_err:
+                print(f"⚠ Connexion à la base SQL Server impossible : {db_err}", file=sys.stderr)
+                sys.exit(1)
+        else:
+            print("Aucune base SQL Server configurée (DB_ENABLED vide/false dans .env) — ventes écrites en CSV uniquement.")
+
         if mode == "sync":
             try:
                 forced_date = chunked_sync.parse_forced_date(sys.argv)

@@ -1,5 +1,6 @@
 """Vérifie db_writer.py : is_configured() gate, requête idempotente (receipt+ean+shop_reference),
-commit/rollback — jamais de vraie base SQL Server touchée, connexion factice injectée via mock.
+filtrage des lignes sans receipt/ean, comptage avant/après (pas rowcount), commit/rollback —
+jamais de vraie base SQL Server touchée, connexion factice injectée via mock.
 """
 import os
 import sys
@@ -20,29 +21,52 @@ def make_rows(n: int) -> list:
 
 
 class FakeCursor:
-    def __init__(self, rowcount_sequence=None):
-        self.executed = []
-        self._rowcount_sequence = rowcount_sequence
-        self._call_index = 0
-        self.rowcount = 1
+    """Simule une table en mémoire pour que COUNT(*) avant/après reflète vraiment les lignes
+    passées à executemany — plus fidèle qu'une séquence de rowcount à deviner à l'avance."""
+    def __init__(self, fail_on_executemany=False):
+        self.executed = []  # (sql, params) pour chaque execute()
+        self.executemany_calls = []  # (sql, params_list) pour chaque executemany()
+        self.fast_executemany = False
+        self._rows_by_shop = {}
+        self._fail_on_executemany = fail_on_executemany
+        self._pending_fetchone = None
 
     def execute(self, sql, params=None):
         self.executed.append((sql, params))
-        if self._rowcount_sequence is not None:
-            self.rowcount = self._rowcount_sequence[self._call_index]
-            self._call_index += 1
+        if "SELECT COUNT" in sql:
+            shop_reference = params[0]
+            self._pending_fetchone = (self._rows_by_shop.get(shop_reference, 0),)
+
+    def executemany(self, sql, params_list):
+        if self._fail_on_executemany:
+            raise RuntimeError("connexion cassée (simulation)")
+        self.executemany_calls.append((sql, params_list))
+        for params in params_list:
+            shop_reference, _pos_id, receipt, ean = params[0], params[1], params[2], params[3]
+            key = shop_reference
+            seen = self._rows_by_shop.setdefault(key, 0)
+            # Simule le WHERE NOT EXISTS : une 2e ligne avec le même (receipt, ean, shop) ne
+            # s'ajoute pas (on retrouve ça via un set de clés déjà insérées, par shop).
+            dedup_set = self._rows_by_shop.setdefault(f"__keys_{key}", set())
+            dedup_key = (receipt, ean, shop_reference)
+            if dedup_key not in dedup_set:
+                dedup_set.add(dedup_key)
+                self._rows_by_shop[key] = seen + 1
+
+    def fetchone(self):
+        return self._pending_fetchone
 
 
 class FakeConnection:
-    def __init__(self, rowcount_sequence=None, fail_on_execute=False):
-        self.cursor_obj = FakeCursor(rowcount_sequence)
+    def __init__(self, fail_on_executemany=False, fail_on_cursor=False):
+        self.cursor_obj = FakeCursor(fail_on_executemany=fail_on_executemany)
         self.committed = False
         self.rolled_back = False
         self.closed = False
-        self._fail_on_execute = fail_on_execute
+        self._fail_on_cursor = fail_on_cursor
 
     def cursor(self):
-        if self._fail_on_execute:
+        if self._fail_on_cursor:
             raise RuntimeError("connexion cassée (simulation)")
         return self.cursor_obj
 
@@ -77,6 +101,33 @@ class TestIsConfigured(unittest.TestCase):
             self.assertFalse(db_writer.is_configured())
 
 
+class TestCheckConnection(unittest.TestCase):
+    def test_opens_and_closes_a_connection(self):
+        fake_conn = FakeConnection()
+        with mock.patch.object(db_writer, "_connection", return_value=fake_conn):
+            db_writer.check_connection()
+        self.assertTrue(fake_conn.closed)
+
+    def test_propagates_connection_failure(self):
+        with mock.patch.object(db_writer, "_connection", side_effect=RuntimeError("driver ODBC introuvable")):
+            with self.assertRaises(RuntimeError):
+                db_writer.check_connection()
+
+
+class TestSplitValidRows(unittest.TestCase):
+    def test_rows_without_receipt_or_ean_are_excluded(self):
+        rows = [
+            {"receipt": "T1", "ean": "E1"},
+            {"receipt": None, "ean": "E2"},       # pas de receipt
+            {"receipt": "T3", "ean": ""},          # ean vide
+            {"receipt": "T4", "ean": "E4"},
+        ]
+        valid, skipped = db_writer._split_valid_rows(rows)
+        self.assertEqual(len(valid), 2)
+        self.assertEqual(skipped, 2)
+        self.assertEqual([r["receipt"] for r in valid], ["T1", "T4"])
+
+
 class TestInsertRows(unittest.TestCase):
     def setUp(self):
         # _table_ensured est un cache process-wide (une seule vérification CREATE TABLE par
@@ -89,13 +140,18 @@ class TestInsertRows(unittest.TestCase):
         with mock.patch.object(db_writer, "_connection", return_value=fake_conn):
             db_writer.insert_rows("035", "pos4", make_rows(2))
 
-        # executed[0] est le CREATE TABLE (une fois par process), les insertions suivent
-        self.assertEqual(len(fake_conn.cursor_obj.executed), 3)
-        sql, params = fake_conn.cursor_obj.executed[1]
+        self.assertEqual(len(fake_conn.cursor_obj.executemany_calls), 1)
+        sql, params_list = fake_conn.cursor_obj.executemany_calls[0]
         self.assertIn("WHERE NOT EXISTS", sql)
         self.assertIn("receipt = ? AND ean = ? AND shop_reference = ?", sql)
-        # Les 3 derniers paramètres sont la clé anti-doublon du WHERE NOT EXISTS
-        self.assertEqual(params[-3:], ("TICKET0", "EAN0", "035"))
+        # Les 3 derniers paramètres de chaque ligne sont la clé anti-doublon du WHERE NOT EXISTS
+        self.assertEqual(params_list[0][-3:], ("TICKET0", "EAN0", "035"))
+
+    def test_fast_executemany_enabled_when_supported(self):
+        fake_conn = FakeConnection()
+        with mock.patch.object(db_writer, "_connection", return_value=fake_conn):
+            db_writer.insert_rows("035", "pos4", make_rows(2))
+        self.assertTrue(fake_conn.cursor_obj.fast_executemany)
 
     def test_commits_once_all_rows_succeed(self):
         fake_conn = FakeConnection()
@@ -105,22 +161,49 @@ class TestInsertRows(unittest.TestCase):
         self.assertFalse(fake_conn.rolled_back)
         self.assertTrue(fake_conn.closed)
 
-    def test_duplicate_rows_not_counted_as_inserted(self):
-        # rowcount=0 simule le WHERE NOT EXISTS qui ne matche rien (ligne déjà présente).
-        # 1er élément = CREATE TABLE (rowcount ignoré pour ce comptage), puis 1 par ligne.
-        fake_conn = FakeConnection(rowcount_sequence=[0, 1, 0, 1])
+    def test_returns_count_based_on_before_after_not_rowcount(self):
+        fake_conn = FakeConnection()
         with mock.patch.object(db_writer, "_connection", return_value=fake_conn):
             inserted = db_writer.insert_rows("035", "pos4", make_rows(3))
+        self.assertEqual(inserted, 3)
+
+    def test_duplicate_rows_not_counted_as_inserted(self):
+        fake_conn = FakeConnection()
+        with mock.patch.object(db_writer, "_connection", return_value=fake_conn):
+            # Même lot envoyé deux fois -> le dedup simulé par FakeCursor ne recompte pas
+            db_writer.insert_rows("035", "pos4", make_rows(3))
+            inserted_second_time = db_writer.insert_rows("035", "pos4", make_rows(3))
+        self.assertEqual(inserted_second_time, 0)
+
+    def test_rows_without_receipt_or_ean_are_never_sent_to_db(self):
+        fake_conn = FakeConnection()
+        rows = make_rows(2) + [{"ean": None, "receipt": "T99", "label_1": "sans EAN"}]
+        with mock.patch.object(db_writer, "_connection", return_value=fake_conn):
+            inserted = db_writer.insert_rows("035", "pos4", rows)
         self.assertEqual(inserted, 2)
+        _sql, params_list = fake_conn.cursor_obj.executemany_calls[0]
+        self.assertEqual(len(params_list), 2)  # la ligne sans EAN n'est jamais envoyée au driver
+
+    def test_all_rows_invalid_does_not_open_connection(self):
+        rows = [{"ean": None, "receipt": None}]
+        with mock.patch.object(db_writer, "_connection") as mock_conn:
+            result = db_writer.insert_rows("035", "pos4", rows)
+        self.assertEqual(result, 0)
+        mock_conn.assert_not_called()
 
     def test_exception_rolls_back_and_propagates(self):
-        fake_conn = FakeConnection(fail_on_execute=True)
+        # commit() est appelé une 1ère fois par _ensure_table_exists (CREATE TABLE, étape
+        # séparée et idempotente) avant que l'échec d'executemany déclenche le rollback de
+        # l'insertion elle-même — donc committed=True ici ne signifie pas que les LIGNES ont
+        # été commitées, seulement la vérification de table. C'est le rollback qui compte :
+        # aucune ligne de vente n'est jamais commitée après un executemany en échec.
+        fake_conn = FakeConnection(fail_on_executemany=True)
         with mock.patch.object(db_writer, "_connection", return_value=fake_conn):
             with self.assertRaises(RuntimeError):
                 db_writer.insert_rows("035", "pos4", make_rows(1))
         self.assertTrue(fake_conn.rolled_back)
-        self.assertFalse(fake_conn.committed)
         self.assertTrue(fake_conn.closed)
+        self.assertEqual(fake_conn.cursor_obj.executemany_calls, [])  # rien n'a été inséré
 
     def test_empty_rows_does_not_open_connection(self):
         with mock.patch.object(db_writer, "_connection") as mock_conn:

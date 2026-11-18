@@ -221,6 +221,22 @@ fait retenter toute la tranche (RPOS + CSV + DB), exactement comme un échec RPO
 réinsérée (`INSERT ... WHERE NOT EXISTS`, avec une contrainte `UNIQUE` côté SQL Server en filet
 de sécurité) — relancer la même synchro plusieurs fois n'ajoute jamais de doublon.
 
+**Lignes sans receipt ou sans EAN** (remises, frais, lignes RPOS sans article associé, ...) :
+exclues de l'insertion DB — `receipt`/`ean` sont `NOT NULL` et font partie de la clé
+anti-doublon, une ligne sans l'un des deux n'a pas d'identité fiable en base. Ces lignes restent
+dans le CSV comme avant, seule l'insertion DB les ignore (pas d'erreur, pas de blocage de la
+tranche).
+
+**Validation de la connexion au démarrage** : avant de traiter le premier magasin, `run.py`
+teste une vraie connexion SQL Server si `DB_ENABLED="true"` — un problème de configuration
+(driver ODBC absent, mauvais mot de passe, serveur injoignable) arrête immédiatement avec un
+message clair, plutôt que d'être découvert au milieu de la première synchro après avoir déjà
+interrogé RPOS et écrit un CSV.
+
+**Performance** : les lignes d'une tranche sont insérées en un seul batch (`executemany` avec
+`fast_executemany` quand le driver le permet), pas une requête SQL par ligne — un magasin à
+plusieurs milliers de lignes/jour ne multiplie pas les allers-retours réseau.
+
 **La table est créée automatiquement au premier lancement si elle n'existe pas déjà**
 (`IF OBJECT_ID(...) IS NULL CREATE TABLE ...`, vérifié une seule fois par exécution de
 `run.py`, pas à chaque tranche/magasin) — aucune étape manuelle SQL requise pour démarrer.
