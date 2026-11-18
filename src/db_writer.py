@@ -50,7 +50,11 @@ def _connection():
 
 
 def _table_name() -> str:
-    return os.environ.get("DB_TABLE", "ventes_asten_2026")
+    """Nom de table entre crochets (convention SQL Server) — DB_TABLE vient de .env, jamais
+    d'une entrée utilisateur/API, mais on l'échappe quand même par principe avant de
+    l'interpoler dans le SQL (le reste de la requête est entièrement paramétré via ?)."""
+    raw = os.environ.get("DB_TABLE", "ventes_asten_2026").strip()
+    return "[" + raw.replace("]", "]]") + "]"
 
 
 _INSERT_SQL_TEMPLATE = """
