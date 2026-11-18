@@ -221,7 +221,11 @@ fait retenter toute la tranche (RPOS + CSV + DB), exactement comme un échec RPO
 réinsérée (`INSERT ... WHERE NOT EXISTS`, avec une contrainte `UNIQUE` côté SQL Server en filet
 de sécurité) — relancer la même synchro plusieurs fois n'ajoute jamais de doublon.
 
-Schéma de la table à créer au préalable sur le serveur SQL :
+**La table est créée automatiquement au premier lancement si elle n'existe pas déjà**
+(`IF OBJECT_ID(...) IS NULL CREATE TABLE ...`, vérifié une seule fois par exécution de
+`run.py`, pas à chaque tranche/magasin) — aucune étape manuelle SQL requise pour démarrer.
+Nécessite juste que le compte `DB_USER` ait le droit `CREATE TABLE` sur `DB_NAME` (en plus de
+`INSERT`/`SELECT`). Schéma exact créé automatiquement, pour référence :
 
 ```sql
 CREATE TABLE ventes_asten_2026 (

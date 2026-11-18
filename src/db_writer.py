@@ -19,6 +19,11 @@ from dotenv import load_dotenv
 
 load_dotenv(os.path.join(os.path.dirname(__file__), "..", ".env"))
 
+# Mémorise, pour le process en cours, que la table a déjà été vérifiée/créée — évite de refaire
+# un IF OBJECT_ID(...) à chaque tranche/magasin (potentiellement des centaines de fois par
+# synchro). Remis à zéro à chaque nouveau lancement de run.py (process différent).
+_table_ensured = False
+
 
 def _truthy(raw: str) -> bool:
     return str(raw).strip().lower() in ("1", "true", "yes", "on")
@@ -73,6 +78,43 @@ def _format_sale_date(raw):
     return raw
 
 
+_CREATE_TABLE_SQL_TEMPLATE = """
+IF OBJECT_ID(N'dbo.{table_unquoted}', N'U') IS NULL
+BEGIN
+    CREATE TABLE {table} (
+        id              BIGINT IDENTITY(1,1) PRIMARY KEY,
+        shop_reference  NVARCHAR(20)    NOT NULL,
+        pos_id          NVARCHAR(20)    NULL,
+        receipt         NVARCHAR(50)    NOT NULL,
+        ean             NVARCHAR(50)    NOT NULL,
+        label_1         NVARCHAR(255)   NULL,
+        quantity        DECIMAL(18,3)   NULL,
+        total_excl_tax  DECIMAL(18,2)   NULL,
+        total_incl_tax  DECIMAL(18,2)   NULL,
+        sale_date       DATETIME2       NULL,
+        inserted_at     DATETIME2       NOT NULL DEFAULT SYSUTCDATETIME(),
+        CONSTRAINT UQ_{table_unquoted}_dedup UNIQUE (receipt, ean, shop_reference)
+    );
+END;
+"""
+
+
+def _ensure_table_exists(conn) -> None:
+    """Crée la table cible si elle n'existe pas déjà (même schéma que le DDL documenté dans le
+    README) — pour que `run.py sync` fonctionne dès DB_ENABLED=true sans étape manuelle
+    préalable sur le serveur SQL. Ne fait rien si la table existe déjà (IF OBJECT_ID). Vérifié
+    une seule fois par lancement de run.py (cf. _table_ensured), pas à chaque tranche."""
+    global _table_ensured
+    if _table_ensured:
+        return
+    table_unquoted = os.environ.get("DB_TABLE", "ventes_asten_2026").strip()
+    sql = _CREATE_TABLE_SQL_TEMPLATE.format(table=_table_name(), table_unquoted=table_unquoted)
+    cursor = conn.cursor()
+    cursor.execute(sql)
+    conn.commit()
+    _table_ensured = True
+
+
 def insert_rows(shop_reference: str, pos_id: str, rows: list) -> int:
     """Insère `rows` (dicts bruts RPOS : ean, label_1, quantity, total_incl_tax,
     total_excl_tax, date, receipt) pour un magasin donné, dans une seule transaction. Ignore
@@ -86,6 +128,7 @@ def insert_rows(shop_reference: str, pos_id: str, rows: list) -> int:
     sql = _INSERT_SQL_TEMPLATE.format(table=_table_name())
     conn = _connection()
     try:
+        _ensure_table_exists(conn)
         cursor = conn.cursor()
         inserted = 0
         for row in rows:

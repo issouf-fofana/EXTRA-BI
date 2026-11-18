@@ -26,7 +26,7 @@ class FakeCursor:
         self._call_index = 0
         self.rowcount = 1
 
-    def execute(self, sql, params):
+    def execute(self, sql, params=None):
         self.executed.append((sql, params))
         if self._rowcount_sequence is not None:
             self.rowcount = self._rowcount_sequence[self._call_index]
@@ -78,13 +78,20 @@ class TestIsConfigured(unittest.TestCase):
 
 
 class TestInsertRows(unittest.TestCase):
+    def setUp(self):
+        # _table_ensured est un cache process-wide (une seule vérification CREATE TABLE par
+        # lancement de run.py) — remis à zéro avant chaque test pour ne pas dépendre de
+        # l'ordre d'exécution des tests entre eux.
+        db_writer._table_ensured = False
+
     def test_builds_idempotent_query_with_dedup_key(self):
         fake_conn = FakeConnection()
         with mock.patch.object(db_writer, "_connection", return_value=fake_conn):
             db_writer.insert_rows("035", "pos4", make_rows(2))
 
-        self.assertEqual(len(fake_conn.cursor_obj.executed), 2)
-        sql, params = fake_conn.cursor_obj.executed[0]
+        # executed[0] est le CREATE TABLE (une fois par process), les insertions suivent
+        self.assertEqual(len(fake_conn.cursor_obj.executed), 3)
+        sql, params = fake_conn.cursor_obj.executed[1]
         self.assertIn("WHERE NOT EXISTS", sql)
         self.assertIn("receipt = ? AND ean = ? AND shop_reference = ?", sql)
         # Les 3 derniers paramètres sont la clé anti-doublon du WHERE NOT EXISTS
@@ -99,8 +106,9 @@ class TestInsertRows(unittest.TestCase):
         self.assertTrue(fake_conn.closed)
 
     def test_duplicate_rows_not_counted_as_inserted(self):
-        # rowcount=0 simule le WHERE NOT EXISTS qui ne matche rien (ligne déjà présente)
-        fake_conn = FakeConnection(rowcount_sequence=[1, 0, 1])
+        # rowcount=0 simule le WHERE NOT EXISTS qui ne matche rien (ligne déjà présente).
+        # 1er élément = CREATE TABLE (rowcount ignoré pour ce comptage), puis 1 par ligne.
+        fake_conn = FakeConnection(rowcount_sequence=[0, 1, 0, 1])
         with mock.patch.object(db_writer, "_connection", return_value=fake_conn):
             inserted = db_writer.insert_rows("035", "pos4", make_rows(3))
         self.assertEqual(inserted, 2)
@@ -119,6 +127,24 @@ class TestInsertRows(unittest.TestCase):
             result = db_writer.insert_rows("035", "pos4", [])
         self.assertEqual(result, 0)
         mock_conn.assert_not_called()
+
+    def test_table_creation_checked_once_then_cached(self):
+        fake_conn = FakeConnection()
+        with mock.patch.object(db_writer, "_connection", return_value=fake_conn):
+            db_writer.insert_rows("035", "pos4", make_rows(1))
+            db_writer.insert_rows("110", "pos1", make_rows(1))
+
+        create_statements = [sql for sql, _ in fake_conn.cursor_obj.executed if "CREATE TABLE" in sql]
+        self.assertEqual(len(create_statements), 1)  # vérifié une seule fois, pas à chaque appel
+
+    def test_create_table_sql_uses_if_object_id_guard(self):
+        fake_conn = FakeConnection()
+        with mock.patch.object(db_writer, "_connection", return_value=fake_conn):
+            db_writer.insert_rows("035", "pos4", make_rows(1))
+
+        sql, _ = fake_conn.cursor_obj.executed[0]
+        self.assertIn("IF OBJECT_ID", sql)
+        self.assertIn("UNIQUE (receipt, ean, shop_reference)", sql)
 
 
 if __name__ == "__main__":
