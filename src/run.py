@@ -128,7 +128,10 @@ def _fetch_and_write(shop: dict, date_start: datetime, date_end: datetime, final
     # Idempotent (anti-doublon receipt+ean+shop_reference côté SQL), donc un retry ne duplique
     # jamais les lignes déjà insérées lors d'une tentative précédente.
     if db_writer.is_configured():
-        db_writer.insert_rows(shop["shop_reference"], shop.get("pos_id"), all_rows)
+        db_inserted = db_writer.insert_rows(shop["shop_reference"], shop.get("pos_id"), all_rows)
+        db_skipped = len(all_rows) - db_inserted
+        prefix_log = f"[{shop['shop_reference']}] tranche {chunk_index}" if chunk_index is not None else f"[{shop['shop_reference']}]"
+        print(f"{prefix_log} {db_inserted} ligne(s) insérée(s) en base ({db_skipped} doublon(s) ignoré(s))")
 
     if total > 0:
         os.replace(partial_path, final_path)  # rename atomique : le fichier final n'apparaît qu'ici
