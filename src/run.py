@@ -40,6 +40,7 @@ import export_dest
 import progress_bar
 from run_logger import RunLogger
 import mailer
+import db_writer
 
 BASE_DIR = os.path.join(os.path.dirname(__file__), "..")
 load_dotenv(os.path.join(BASE_DIR, ".env"))
@@ -94,10 +95,12 @@ def _fetch_and_write(shop: dict, date_start: datetime, date_end: datetime, final
 
     prefix = f"[{shop['shop_reference']}] tranche {chunk_index} " if chunk_index is not None else f"[{shop['shop_reference']}] "
     running_total = 0
+    all_rows = []  # accumulé en plus du CSV, pour l'insertion DB groupée par tranche (cf. db_writer)
 
     def on_page(rows, reported_count):
         nonlocal running_total
         write_rows(partial_path, rows, append=True)
+        all_rows.extend(rows)
         running_total += len(rows)
         progress_bar.render(running_total, reported_count, prefix)
 
@@ -118,6 +121,14 @@ def _fetch_and_write(shop: dict, date_start: datetime, date_end: datetime, final
         raise RposError(
             f"Réconciliation échouée : RPOS annonçait {reported} ligne(s), {total} reçue(s) et écrite(s)."
         )
+
+    # Insertion en base AVANT la promotion du CSV en fichier final — si ça échoue, le .part
+    # reste un .part (jamais promu), et chunked_sync.run_chunk_with_retry retente toute la
+    # tranche (RPOS + CSV + DB) depuis le début, exactement comme un échec de réconciliation.
+    # Idempotent (anti-doublon receipt+ean+shop_reference côté SQL), donc un retry ne duplique
+    # jamais les lignes déjà insérées lors d'une tentative précédente.
+    if db_writer.is_configured():
+        db_writer.insert_rows(shop["shop_reference"], shop.get("pos_id"), all_rows)
 
     if total > 0:
         os.replace(partial_path, final_path)  # rename atomique : le fichier final n'apparaît qu'ici

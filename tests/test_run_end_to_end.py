@@ -11,6 +11,7 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 import run as run_module
 import sync_state
+import db_writer
 from fake_rpos_server import start_fake_server, VALID_USER, VALID_PASSWORD
 
 
@@ -93,6 +94,66 @@ class TestRunEndToEnd(unittest.TestCase):
                     with open(os.path.join(output_dir, files[0]), newline="", encoding="utf-8") as f:
                         content = f.read()
                     self.assertEqual(content.count("EAN"), 301)  # 30 tranches x 10 lignes + 1 header unique
+        finally:
+            server.shutdown()
+
+
+class TestRunDbWrite(unittest.TestCase):
+    def test_db_writer_called_once_per_chunk_when_configured(self):
+        """DB_ENABLED désactivé (défaut) : zéro appel, comportement CSV inchangé (régression
+        couverte par les deux autres classes de ce fichier, qui ne configurent jamais la DB).
+        Ici : DB_ENABLED actif (mocké) -> insert_rows appelé une fois par tranche réussie."""
+        server, base_url = start_fake_server(make_rows(3))
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                state_file = os.path.join(tmp, "sync_state.json")
+                output_dir = os.path.join(tmp, "output")
+                with mock.patch.object(sync_state, "STATE_FILE", state_file), \
+                     mock.patch.object(run_module, "OUTPUT_DIR", output_dir), \
+                     mock.patch.object(db_writer, "is_configured", return_value=True), \
+                     mock.patch.object(db_writer, "insert_rows", return_value=3) as mock_insert:
+                    shop = {
+                        "shop_id": "1", "shop_reference": "035", "pos_id": "pos4",
+                        "base_url": base_url, "user": VALID_USER, "password": VALID_PASSWORD,
+                    }
+                    run_module.sync_shop(shop, forced_date=__import__("datetime").date(2026, 11, 10))
+
+                    self.assertTrue(mock_insert.called)
+                    args, _ = mock_insert.call_args
+                    self.assertEqual(args[0], "035")  # shop_reference
+                    self.assertEqual(args[1], "pos4")  # pos_id
+                    self.assertEqual(len(args[2]), 3)  # les 3 lignes de cette tranche
+
+                    # Le CSV est quand même produit normalement, en plus de la DB
+                    files = [f for f in os.listdir(output_dir) if not f.startswith(".")]
+                    self.assertEqual(len(files), 1)
+        finally:
+            server.shutdown()
+
+    def test_db_failure_prevents_csv_promotion_and_retries(self):
+        """Si l'insertion DB échoue, le CSV de cette tranche ne doit jamais être promu en
+        fichier final (même garantie que l'échec de réconciliation RPOS) — et chunked_sync
+        retente (MAX_SHOP_ATTEMPTS), donc l'exception finit par remonter après épuisement."""
+        server, base_url = start_fake_server(make_rows(2))
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                state_file = os.path.join(tmp, "sync_state.json")
+                output_dir = os.path.join(tmp, "output")
+                with mock.patch.object(sync_state, "STATE_FILE", state_file), \
+                     mock.patch.object(run_module, "OUTPUT_DIR", output_dir), \
+                     mock.patch.object(run_module, "MAX_SHOP_ATTEMPTS", 1), \
+                     mock.patch.object(run_module.chunked_sync, "MAX_SHOP_ATTEMPTS", 1), \
+                     mock.patch.object(db_writer, "is_configured", return_value=True), \
+                     mock.patch.object(db_writer, "insert_rows", side_effect=RuntimeError("DB indisponible")):
+                    shop = {
+                        "shop_id": "1", "shop_reference": "035", "pos_id": "pos4",
+                        "base_url": base_url, "user": VALID_USER, "password": VALID_PASSWORD,
+                    }
+                    with self.assertRaises(RuntimeError):
+                        run_module.sync_shop(shop, forced_date=__import__("datetime").date(2026, 11, 10))
+
+                    files = [f for f in os.listdir(output_dir) if not f.startswith(".")]
+                    self.assertEqual(files, [])  # aucun fichier final promu
         finally:
             server.shutdown()
 

@@ -189,6 +189,57 @@ python src/run_stock.py backfill 90
 python src/run_stock.py sync --shops 035,110
 ```
 
+## Écriture directe en base SQL Server (en plus du CSV)
+
+`src/run.py` (ventes uniquement, pas `run_stock.py`) peut insérer chaque ligne directement dans
+une table SQL Server, **en plus** du CSV habituel — le CSV reste produit à l'identique quoi
+qu'il arrive, c'est un filet de sécurité qui ne dépend jamais de la base.
+
+Désactivé par défaut (`DB_ENABLED="false"` ou absent dans `.env`) — comportement actuel
+totalement inchangé tant que ce n'est pas explicitement activé. Pour l'activer :
+
+```bash
+# Dans .env
+DB_ENABLED="true"
+DB_SERVER="PRODEVETLSQL"
+DB_NAME="bd_ventes_2026_asten"
+DB_TABLE="ventes_asten_2026"
+DB_USER="..."
+DB_PASSWORD="..."
+DB_DRIVER="ODBC Driver 17 for SQL Server"   # à adapter si une autre version est installée
+```
+
+Nécessite `pyodbc` (déjà dans `requirements.txt`) et le driver ODBC SQL Server installé sur la
+machine qui exécute ce projet.
+
+Chaque tranche (~1 jour, cf. découpage ci-dessus) est insérée en une seule transaction, juste
+après que RPOS a confirmé le nombre de lignes (réconciliation) et avant que le CSV de cette
+tranche soit validé comme fichier final — un échec d'insertion empêche la promotion du CSV et
+fait retenter toute la tranche (RPOS + CSV + DB), exactement comme un échec RPOS aujourd'hui.
+
+**Anti-doublon** : une ligne `(receipt, ean, shop_reference)` déjà présente en base n'est jamais
+réinsérée (`INSERT ... WHERE NOT EXISTS`, avec une contrainte `UNIQUE` côté SQL Server en filet
+de sécurité) — relancer la même synchro plusieurs fois n'ajoute jamais de doublon.
+
+Schéma de la table à créer au préalable sur le serveur SQL :
+
+```sql
+CREATE TABLE ventes_asten_2026 (
+    id              BIGINT IDENTITY(1,1) PRIMARY KEY,
+    shop_reference  NVARCHAR(20)    NOT NULL,
+    pos_id          NVARCHAR(20)    NULL,
+    receipt         NVARCHAR(50)    NOT NULL,
+    ean             NVARCHAR(50)    NOT NULL,
+    label_1         NVARCHAR(255)   NULL,
+    quantity        DECIMAL(18,3)   NULL,
+    total_excl_tax  DECIMAL(18,2)   NULL,
+    total_incl_tax  DECIMAL(18,2)   NULL,
+    sale_date       DATETIME2       NULL,
+    inserted_at     DATETIME2       NOT NULL DEFAULT SYSUTCDATETIME(),
+    CONSTRAINT UQ_ventes_asten_2026_dedup UNIQUE (receipt, ean, shop_reference)
+);
+```
+
 ## Tests
 
 ```bash
