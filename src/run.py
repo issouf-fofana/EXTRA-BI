@@ -31,7 +31,7 @@ from dotenv import load_dotenv
 
 sys.path.insert(0, os.path.dirname(__file__))
 
-from rpos_client import fetch_all_product_lines, RposError
+from rpos_client import fetch_all_product_lines, fetch_receipt_info, RposError
 from csv_writer import write_rows
 from shops import load_shops as _load_shops, ensure_shop_id
 import chunked_sync
@@ -108,10 +108,24 @@ def _fetch_and_write(shop: dict, date_start: datetime, date_end: datetime, final
     prefix = f"[{shop['shop_reference']}] tranche {chunk_index} " if chunk_index is not None else f"[{shop['shop_reference']}] "
     running_total = 0
     all_rows = []  # accumulé en plus du CSV, pour l'insertion DB groupée par tranche (cf. db_writer)
+    receipt_info_by_id = {}  # cache par ticket (receipt.id) : plusieurs lignes produit partagent
+    # le même ticket, caisse/caissier/carte de fidélité ne viennent pas de /api/product_line/
+    # (confirmé par inspection réelle le 2026-11-19, cf. rpos_client.fetch_receipt_info) — un seul
+    # appel /api/receipt/ par ticket, jamais par ligne.
 
     def on_page(rows, reported_count):
         nonlocal running_total
-        write_rows(partial_path, rows, append=True)
+        for row in rows:
+            receipt = row.get("receipt")
+            ticket_id = receipt.get("id") if isinstance(receipt, dict) else None
+            if ticket_id and ticket_id not in receipt_info_by_id:
+                try:
+                    receipt_info_by_id[ticket_id] = fetch_receipt_info(shop, ticket_id)
+                except RposError:
+                    # caisse/caissier non critiques pour la vente elle-même — une colonne vide
+                    # plutôt que de faire échouer toute la tranche pour cette seule info.
+                    receipt_info_by_id[ticket_id] = {}
+        write_rows(partial_path, rows, shop_reference=shop["shop_reference"], receipt_info_by_id=receipt_info_by_id, append=True)
         all_rows.extend(rows)
         running_total += len(rows)
         progress_bar.render(running_total, reported_count, prefix)
@@ -140,7 +154,7 @@ def _fetch_and_write(shop: dict, date_start: datetime, date_end: datetime, final
     # Idempotent (anti-doublon receipt+ean+shop_reference côté SQL), donc un retry ne duplique
     # jamais les lignes déjà insérées lors d'une tentative précédente.
     if db_writer.is_configured():
-        db_inserted = db_writer.insert_rows(shop["shop_reference"], shop.get("pos_id"), all_rows)
+        db_inserted = db_writer.insert_rows(shop["shop_reference"], shop.get("pos_id"), all_rows, receipt_info_by_id=receipt_info_by_id)
         db_skipped = len(all_rows) - db_inserted
         prefix_log = f"[{shop['shop_reference']}] tranche {chunk_index}" if chunk_index is not None else f"[{shop['shop_reference']}]"
         print(f"{prefix_log} {db_inserted} ligne(s) insérée(s) en base ({db_skipped} doublon(s) ignoré(s))")

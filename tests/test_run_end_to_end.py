@@ -55,7 +55,7 @@ class TestRunEndToEnd(unittest.TestCase):
                         content = f.read()
                     self.assertGreaterEqual(content.count("EAN0"), 1)
                     self.assertGreaterEqual(content.count("EAN4"), 1)
-                    self.assertEqual(content.count("EAN;Libellé produit"), 1)  # un seul header, pas un par tranche
+                    self.assertEqual(content.count("numéro magasin;caisse;n° ticket"), 1)  # un seul header, pas un par tranche
 
                     # L'état de synchro a bien avancé pour ce magasin
                     self.assertIsNotNone(sync_state.get_last_synced_until("035"))
@@ -93,7 +93,11 @@ class TestRunEndToEnd(unittest.TestCase):
                     self.assertEqual(len(files), 1)
                     with open(os.path.join(output_dir, files[0]), newline="", encoding="utf-8") as f:
                         content = f.read()
-                    self.assertEqual(content.count("EAN"), 301)  # 30 tranches x 10 lignes + 1 header unique
+                    # 1 header unique (jamais répété par tranche) + 300 lignes de données
+                    # (30 tranches x 10 lignes, le faux serveur renvoie les mêmes lignes à chaque
+                    # tranche puisqu'il ne filtre pas par date).
+                    self.assertEqual(content.count("numéro magasin;caisse;n° ticket"), 1)
+                    self.assertEqual(len(content.strip().split("\r\n")), 301)  # 1 header + 300 lignes
         finally:
             server.shutdown()
 

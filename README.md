@@ -1,8 +1,12 @@
 # rpos-sales-extractor (Python)
 
 Projet autonome, séparé de REASSORT_AUTO : récupère les lignes de vente depuis l'API RPOS
-(Prosuma) et les écrit en fichiers CSV dans un dossier de sortie, au même format que l'export
-natif RPOS déjà consommé par REASSORT_AUTO (`<code_magasin>_statvente-lignes_articles_<date>.csv`).
+(Prosuma) et les écrit en fichiers CSV dans un dossier de sortie
+(`<code_magasin>_statvente-lignes_articles_<date>.csv`), format complet (numéro magasin, caisse,
+n° ticket, série ticket, id ticket, date, code/nom département, caissier, code caissier, vendeur,
+code vendeur, EAN, EAN D.L.V./variante/lot, EAN saisi, prix d'origine, prix forcé, quantité
+vendue, CA T.T.C., CA H.T., total T.V.A., taux T.V.A., remises, libellé produit, carte de
+fidélité, motif).
 
 À déployer sur son propre serveur (proche du réseau RPOS), indépendamment de REASSORT_AUTO.
 
@@ -239,9 +243,22 @@ teste une vraie connexion SQL Server si `DB_ENABLED="true"` — un problème de 
 message clair, plutôt que d'être découvert au milieu de la première synchro après avoir déjà
 interrogé RPOS et écrit un CSV.
 
+**Caisse / caissier / vendeur / carte de fidélité** : absents de `/api/product_line/` (confirmé
+par inspection réelle le 2026-11-19), disponibles uniquement via `/api/receipt/`, par ticket.
+`run.py` fait donc un appel `/api/receipt/` supplémentaire par ticket UNIQUE (mis en cache en
+mémoire pour la durée de la tranche — plusieurs lignes produit partagent le même ticket, jamais
+rappelé pour chacune). Cela ralentit sensiblement la synchro des magasins à fort volume (un
+magasin avec des milliers de tickets/jour fait autant d'appels HTTP supplémentaires) — accepté
+comme compromis pour l'instant (décision utilisateur 2026-11-19), à optimiser plus tard si
+nécessaire. RPOS n'expose qu'un seul champ `cashier` (caissier), pas de champ `seller` (vendeur)
+distinct peuplé : les colonnes vendeur dupliquent donc le caissier faute d'une autre source RPOS.
+Si l'appel `/api/receipt/` échoue pour un ticket, ces colonnes restent vides plutôt que de faire
+échouer toute la tranche.
+
 **Performance** : les lignes d'une tranche sont insérées en un seul batch (`executemany` avec
 `fast_executemany` quand le driver le permet), pas une requête SQL par ligne — un magasin à
-plusieurs milliers de lignes/jour ne multiplie pas les allers-retours réseau.
+plusieurs milliers de lignes/jour ne multiplie pas les allers-retours réseau pour l'insertion
+elle-même (voir ci-dessus pour le coût des appels `/api/receipt/`).
 
 **La table est créée automatiquement au premier lancement si elle n'existe pas déjà**
 (`IF OBJECT_ID(...) IS NULL CREATE TABLE ...`, vérifié une seule fois par exécution de
@@ -251,19 +268,35 @@ Nécessite juste que le compte `DB_USER` ait le droit `CREATE TABLE` sur `DB_NAM
 
 ```sql
 CREATE TABLE ventes_asten_2026 (
-    id              BIGINT IDENTITY(1,1) PRIMARY KEY,
-    shop_reference  NVARCHAR(20)    NOT NULL,
-    pos_id          NVARCHAR(20)    NULL,
-    ticket_number   NVARCHAR(20)    NULL,
-    ticket_series   NVARCHAR(10)    NULL,
-    ticket_id       NVARCHAR(50)    NULL,
-    ean             NVARCHAR(50)    NOT NULL,
-    label_1         NVARCHAR(255)   NULL,
-    quantity        DECIMAL(18,3)   NULL,
-    total_excl_tax  DECIMAL(18,2)   NULL,
-    total_incl_tax  DECIMAL(18,2)   NULL,
-    sale_date       DATETIME2       NULL,
-    inserted_at     DATETIME2       NOT NULL DEFAULT SYSUTCDATETIME(),
+    id                   BIGINT IDENTITY(1,1) PRIMARY KEY,
+    shop_reference       NVARCHAR(20)    NOT NULL,
+    pos_id               NVARCHAR(20)    NULL,
+    till_code            NVARCHAR(20)    NULL,   -- caisse (receipt.pos.code)
+    ticket_number        NVARCHAR(20)    NULL,   -- n° ticket (receipt.nb)
+    ticket_series        NVARCHAR(10)    NULL,   -- série ticket (receipt.series)
+    ticket_id            NVARCHAR(50)    NULL,   -- id ticket, UUID RPOS (receipt.id)
+    department_code      NVARCHAR(50)    NULL,   -- code département (department.code)
+    department_name      NVARCHAR(255)   NULL,   -- nom département (department.name)
+    cashier_name         NVARCHAR(255)   NULL,   -- caissier (receipt.cashier.name)
+    cashier_code         NVARCHAR(50)    NULL,   -- code caissier (receipt.cashier.code)
+    seller_name          NVARCHAR(255)   NULL,   -- vendeur (= cashier_name, pas de source distincte)
+    seller_code          NVARCHAR(50)    NULL,   -- code vendeur (= cashier_code, idem)
+    ean                  NVARCHAR(50)    NOT NULL,
+    serial_number        NVARCHAR(100)   NULL,   -- EAN D.L.V. / variante / N° de lot
+    input_ean            NVARCHAR(50)    NULL,   -- EAN saisi
+    original_price       DECIMAL(18,2)   NULL,   -- prix d'origine
+    forced_price         DECIMAL(18,2)   NULL,   -- prix forcé
+    quantity              DECIMAL(18,3)  NULL,   -- quantité vendue
+    total_incl_tax       DECIMAL(18,2)   NULL,   -- CA T.T.C.
+    total_excl_tax       DECIMAL(18,2)   NULL,   -- CA H.T.
+    total_vat            DECIMAL(18,2)   NULL,   -- total T.V.A.
+    vat_rate             DECIMAL(9,2)    NULL,   -- taux T.V.A.
+    discount             DECIMAL(18,2)   NULL,   -- remises
+    label_1              NVARCHAR(255)   NULL,   -- libellé produit
+    loyalty_card_number  NVARCHAR(50)    NULL,   -- carte de fidélité (receipt.loyalty_card_number)
+    motive_text          NVARCHAR(255)   NULL,   -- motif
+    sale_date            DATETIME2       NULL,
+    inserted_at          DATETIME2       NOT NULL DEFAULT SYSUTCDATETIME(),
     CONSTRAINT UQ_ventes_asten_2026_dedup UNIQUE (ticket_number, ticket_series, ean, shop_reference)
 );
 ```

@@ -40,8 +40,12 @@ class FakeCursor:
         # toutes les colonnes attendues sont là (table neuve/complète), un test peut en
         # retirer pour simuler une table préexistante avec un schéma incomplet.
         self._existing_columns = existing_columns if existing_columns is not None else {
-            "shop_reference", "pos_id", "ticket_number", "ticket_series", "ticket_id",
-            "ean", "label_1", "quantity", "total_excl_tax", "total_incl_tax", "sale_date",
+            "shop_reference", "pos_id", "till_code", "ticket_number", "ticket_series", "ticket_id",
+            "department_code", "department_name", "cashier_name", "cashier_code",
+            "seller_name", "seller_code", "ean", "serial_number", "input_ean",
+            "original_price", "forced_price", "quantity", "total_incl_tax", "total_excl_tax",
+            "total_vat", "vat_rate", "discount", "label_1", "loyalty_card_number",
+            "motive_text", "sale_date",
         }
 
     def execute(self, sql, params=None):
@@ -66,7 +70,7 @@ class FakeCursor:
             if self._fail_row_index is not None and row_index == self._fail_row_index:
                 raise RuntimeError("valeur invalide pour cette ligne (simulation)")
             shop_reference = params[0]
-            ticket_number, ticket_series, ean = params[2], params[3], params[5]
+            ticket_number, ticket_series, ean = params[3], params[4], params[12]
             seen = self._rows_by_shop.setdefault(shop_reference, 0)
             dedup_set = self._rows_by_shop.setdefault(f"__keys_{shop_reference}", set())
             dedup_key = (ticket_number, ticket_series, ean, shop_reference)
@@ -80,7 +84,7 @@ class FakeCursor:
         self.executemany_calls.append((sql, params_list))
         for params in params_list:
             shop_reference = params[0]
-            ticket_number, ticket_series, ean = params[2], params[3], params[5]
+            ticket_number, ticket_series, ean = params[3], params[4], params[12]
             key = shop_reference
             seen = self._rows_by_shop.setdefault(key, 0)
             # Simule le WHERE NOT EXISTS : une 2e ligne avec la même clé ne s'ajoute pas (set de
@@ -216,6 +220,14 @@ class TestInsertRows(unittest.TestCase):
         # Les 4 derniers paramètres de chaque ligne sont la clé anti-doublon du WHERE NOT EXISTS
         self.assertEqual(params_list[0][-4:], ("1000", "1", "EAN0", "035"))
 
+    def test_params_tuple_has_expected_length(self):
+        """27 colonnes dans l'INSERT + 4 dans le WHERE NOT EXISTS = 31 valeurs par ligne."""
+        fake_conn = FakeConnection()
+        with mock.patch.object(db_writer, "_connection", return_value=fake_conn):
+            db_writer.insert_rows("035", "pos4", make_rows(1))
+        _sql, params_list = fake_conn.cursor_obj.executemany_calls[0]
+        self.assertEqual(len(params_list[0]), 31)
+
     def test_fast_executemany_enabled_when_supported(self):
         fake_conn = FakeConnection()
         with mock.patch.object(db_writer, "_connection", return_value=fake_conn):
@@ -268,7 +280,7 @@ class TestInsertRows(unittest.TestCase):
             inserted = db_writer.insert_rows("035", "pos4", rows)
         self.assertEqual(inserted, 1)
         _sql, params_list = fake_conn.cursor_obj.executemany_calls[0]
-        ticket_number, ticket_series, ticket_id = params_list[0][2], params_list[0][3], params_list[0][4]
+        ticket_number, ticket_series, ticket_id = params_list[0][3], params_list[0][4], params_list[0][5]
         self.assertEqual(ticket_number, "25628")
         self.assertEqual(ticket_series, "1")
         self.assertEqual(ticket_id, "5f297169-full-uuid")
@@ -287,14 +299,14 @@ class TestInsertRows(unittest.TestCase):
             inserted = db_writer.insert_rows("035", "pos4", rows)
         self.assertEqual(inserted, 1)
         _sql, params_list = fake_conn.cursor_obj.executemany_calls[0]
-        ticket_number_param, ticket_id_param, label_param = params_list[0][2], params_list[0][4], params_list[0][6]
+        ticket_number_param, ticket_id_param, label_param = params_list[0][3], params_list[0][5], params_list[0][23]
         self.assertLessEqual(len(ticket_number_param), 20)
         self.assertLessEqual(len(ticket_id_param), 50)
         self.assertLessEqual(len(label_param), 250)
         # La clé anti-doublon (ticket_number/ticket_series dans l'INSERT et dans le WHERE) doit
         # être tronquée de façon identique des deux côtés pour rester cohérente.
-        self.assertEqual(params_list[0][2], params_list[0][11])
-        self.assertEqual(params_list[0][3], params_list[0][12])
+        self.assertEqual(params_list[0][3], params_list[0][27])
+        self.assertEqual(params_list[0][4], params_list[0][28])
 
     def test_all_rows_invalid_does_not_open_connection(self):
         rows = [{"ean": None, "receipt": None}]
@@ -354,8 +366,14 @@ class TestInsertRows(unittest.TestCase):
         créée par un autre moyen, sans la colonne shop_reference. insert_rows() échouait avec
         "Nom de colonne non valide : 'shop_reference'" (SQL 207). Doit maintenant ajouter la
         colonne manquante plutôt que d'échouer, sans toucher aux colonnes déjà là."""
-        existing = {"pos_id", "ticket_number", "ticket_series", "ticket_id", "ean", "label_1",
-                    "quantity", "total_excl_tax", "total_incl_tax", "sale_date"}  # shop_reference manque
+        existing = {
+            "pos_id", "till_code", "ticket_number", "ticket_series", "ticket_id",
+            "department_code", "department_name", "cashier_name", "cashier_code",
+            "seller_name", "seller_code", "ean", "serial_number", "input_ean",
+            "original_price", "forced_price", "quantity", "total_incl_tax", "total_excl_tax",
+            "total_vat", "vat_rate", "discount", "label_1", "loyalty_card_number",
+            "motive_text", "sale_date",
+        }  # shop_reference manque
         fake_conn = FakeConnection(existing_columns=existing)
         with mock.patch.object(db_writer, "_connection", return_value=fake_conn):
             db_writer.insert_rows("035", "pos4", make_rows(1))

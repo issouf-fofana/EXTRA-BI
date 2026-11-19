@@ -79,8 +79,14 @@ def _table_name() -> str:
 # CSV équivalente (observé en conditions réelles : magasins à 800-1200+ lignes/tranche). pyodbc
 # regroupe executemany en un seul batch côté driver quand fast_executemany est activé.
 _INSERT_SQL_TEMPLATE = """
-INSERT INTO {table} (shop_reference, pos_id, ticket_number, ticket_series, ticket_id, ean, label_1, quantity, total_excl_tax, total_incl_tax, sale_date)
-SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+INSERT INTO {table} (
+    shop_reference, pos_id, till_code, ticket_number, ticket_series, ticket_id,
+    department_code, department_name, cashier_name, cashier_code, seller_name, seller_code,
+    ean, serial_number, input_ean, original_price, forced_price, quantity,
+    total_incl_tax, total_excl_tax, total_vat, vat_rate, discount, label_1,
+    loyalty_card_number, motive_text, sale_date
+)
+SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 WHERE NOT EXISTS (
     SELECT 1 FROM {table}
     WHERE ticket_number = ? AND ticket_series = ? AND ean = ? AND shop_reference = ?
@@ -129,6 +135,34 @@ def _split_receipt(raw):
         return ticket_number, ticket_series, ticket_id
     text = str(raw).strip()
     return (text if text else None), None, None
+
+
+def _split_department(raw):
+    """department vient de /api/product_line/ sous forme {"code": ..., "name": ..., ...}
+    (confirmé en conditions réelles le 2026-11-19, magasin 417). Retourne (code, name)."""
+    if isinstance(raw, dict):
+        code = raw.get("code")
+        name = raw.get("name")
+        return (str(code) if code is not None else None), (str(name) if name is not None else None)
+    return None, None
+
+
+def _receipt_extra_fields(receipt_info: dict):
+    """caisse/caissier/carte de fidélité viennent de /api/receipt/ (absents de
+    /api/product_line/, confirmé le 2026-11-19 — cf. rpos_client.fetch_receipt_info), appelé une
+    fois par ticket côté run.py et transmis ici via receipt_info_by_id. RPOS n'expose qu'un seul
+    champ "cashier", pas de "seller" distinct peuplé : vendeur duplique le caissier (décision
+    utilisateur 2026-11-19), faute d'une autre source RPOS.
+
+    Retourne (till_code, cashier_name, cashier_code, seller_name, seller_code, loyalty_card)."""
+    receipt_info = receipt_info or {}
+    pos = receipt_info.get("pos") or {}
+    cashier = receipt_info.get("cashier") or {}
+    till_code = pos.get("code")
+    cashier_name = cashier.get("name")
+    cashier_code = cashier.get("code")
+    loyalty_card = receipt_info.get("loyalty_card_number")
+    return till_code, cashier_name, cashier_code, cashier_name, cashier_code, loyalty_card
 
 
 def _scalar(value, max_len=None):
@@ -180,19 +214,35 @@ _CREATE_TABLE_SQL_TEMPLATE = """
 IF OBJECT_ID(N'dbo.{table_unquoted}', N'U') IS NULL
 BEGIN
     CREATE TABLE {table} (
-        id              BIGINT IDENTITY(1,1) PRIMARY KEY,
-        shop_reference  NVARCHAR(20)    NOT NULL,
-        pos_id          NVARCHAR(20)    NULL,
-        ticket_number   NVARCHAR(20)    NULL,
-        ticket_series   NVARCHAR(10)    NULL,
-        ticket_id       NVARCHAR(50)    NULL,
-        ean             NVARCHAR(50)    NOT NULL,
-        label_1         NVARCHAR(255)   NULL,
-        quantity        DECIMAL(18,3)   NULL,
-        total_excl_tax  DECIMAL(18,2)   NULL,
-        total_incl_tax  DECIMAL(18,2)   NULL,
-        sale_date       DATETIME2       NULL,
-        inserted_at     DATETIME2       NOT NULL DEFAULT SYSUTCDATETIME(),
+        id                   BIGINT IDENTITY(1,1) PRIMARY KEY,
+        shop_reference       NVARCHAR(20)    NOT NULL,
+        pos_id               NVARCHAR(20)    NULL,
+        till_code            NVARCHAR(20)    NULL,
+        ticket_number        NVARCHAR(20)    NULL,
+        ticket_series        NVARCHAR(10)    NULL,
+        ticket_id            NVARCHAR(50)    NULL,
+        department_code      NVARCHAR(50)    NULL,
+        department_name      NVARCHAR(255)   NULL,
+        cashier_name         NVARCHAR(255)   NULL,
+        cashier_code         NVARCHAR(50)    NULL,
+        seller_name          NVARCHAR(255)   NULL,
+        seller_code          NVARCHAR(50)    NULL,
+        ean                  NVARCHAR(50)    NOT NULL,
+        serial_number        NVARCHAR(100)   NULL,
+        input_ean            NVARCHAR(50)    NULL,
+        original_price       DECIMAL(18,2)   NULL,
+        forced_price         DECIMAL(18,2)   NULL,
+        quantity             DECIMAL(18,3)   NULL,
+        total_incl_tax       DECIMAL(18,2)   NULL,
+        total_excl_tax       DECIMAL(18,2)   NULL,
+        total_vat            DECIMAL(18,2)   NULL,
+        vat_rate             DECIMAL(9,2)    NULL,
+        discount             DECIMAL(18,2)   NULL,
+        label_1              NVARCHAR(255)   NULL,
+        loyalty_card_number  NVARCHAR(50)    NULL,
+        motive_text          NVARCHAR(255)   NULL,
+        sale_date            DATETIME2       NULL,
+        inserted_at          DATETIME2       NOT NULL DEFAULT SYSUTCDATETIME(),
         CONSTRAINT UQ_{table_unquoted}_dedup UNIQUE (ticket_number, ticket_series, ean, shop_reference)
     );
 END;
@@ -208,14 +258,30 @@ END;
 _EXPECTED_COLUMNS = {
     "shop_reference": "NVARCHAR(20) NULL",
     "pos_id": "NVARCHAR(20) NULL",
+    "till_code": "NVARCHAR(20) NULL",
     "ticket_number": "NVARCHAR(20) NULL",
     "ticket_series": "NVARCHAR(10) NULL",
     "ticket_id": "NVARCHAR(50) NULL",
+    "department_code": "NVARCHAR(50) NULL",
+    "department_name": "NVARCHAR(255) NULL",
+    "cashier_name": "NVARCHAR(255) NULL",
+    "cashier_code": "NVARCHAR(50) NULL",
+    "seller_name": "NVARCHAR(255) NULL",
+    "seller_code": "NVARCHAR(50) NULL",
     "ean": "NVARCHAR(50) NULL",
-    "label_1": "NVARCHAR(255) NULL",
+    "serial_number": "NVARCHAR(100) NULL",
+    "input_ean": "NVARCHAR(50) NULL",
+    "original_price": "DECIMAL(18,2) NULL",
+    "forced_price": "DECIMAL(18,2) NULL",
     "quantity": "DECIMAL(18,3) NULL",
-    "total_excl_tax": "DECIMAL(18,2) NULL",
     "total_incl_tax": "DECIMAL(18,2) NULL",
+    "total_excl_tax": "DECIMAL(18,2) NULL",
+    "total_vat": "DECIMAL(18,2) NULL",
+    "vat_rate": "DECIMAL(9,2) NULL",
+    "discount": "DECIMAL(18,2) NULL",
+    "label_1": "NVARCHAR(255) NULL",
+    "loyalty_card_number": "NVARCHAR(50) NULL",
+    "motive_text": "NVARCHAR(255) NULL",
     "sale_date": "DATETIME2 NULL",
 }
 
@@ -279,15 +345,22 @@ def _split_valid_rows(rows: list) -> tuple:
     return valid, skipped
 
 
-def insert_rows(shop_reference: str, pos_id: str, rows: list) -> int:
-    """Insère `rows` (dicts bruts RPOS : ean, label_1, quantity, total_incl_tax,
-    total_excl_tax, date, receipt) pour un magasin donné, dans une seule transaction. Les lignes
-    sans receipt ou sans ean sont silencieusement exclues de l'insertion DB (cf.
+def insert_rows(shop_reference: str, pos_id: str, rows: list, receipt_info_by_id: dict = None) -> int:
+    """Insère `rows` (dicts bruts RPOS : ean, label_1, quantity, total_incl_tax, total_excl_tax,
+    date, receipt, department, ...) pour un magasin donné, dans une seule transaction.
+
+    receipt_info_by_id : dict optionnel {ticket_id: receipt_info} (cf.
+    rpos_client.fetch_receipt_info, appelé une fois par ticket côté run.py) pour caisse/caissier/
+    vendeur/carte de fidélité — absents de /api/product_line/. Ticket manquant du dict -> ces
+    colonnes restent NULL plutôt que de faire échouer l'insertion.
+
+    Les lignes sans receipt ou sans ean sont silencieusement exclues de l'insertion DB (cf.
     _split_valid_rows) — elles restent dans le CSV, qui n'a pas cette contrainte. Ignore aussi
-    les lignes déjà présentes (même receipt+ean+shop_reference). Lève une exception si
-    l'insertion échoue pour une autre raison (connexion, requête, ...) — l'appelant (run.py) doit
-    traiter ça comme un échec de tranche ordinaire (retry via chunked_sync). Retourne le nombre
-    de lignes effectivement insérées (hors doublons et hors lignes exclues)."""
+    les lignes déjà présentes (même ticket_number+ticket_series+ean+shop_reference). Lève une
+    exception si l'insertion échoue pour une autre raison (connexion, requête, ...) — l'appelant
+    (run.py) doit traiter ça comme un échec de tranche ordinaire (retry via chunked_sync).
+    Retourne le nombre de lignes effectivement insérées (hors doublons et hors lignes exclues)."""
+    receipt_info_by_id = receipt_info_by_id or {}
     valid_rows, _skipped_invalid = _split_valid_rows(rows)
     if not valid_rows:
         return 0
@@ -309,16 +382,23 @@ def insert_rows(shop_reference: str, pos_id: str, rows: list) -> int:
         cursor.execute(count_sql, (shop_reference,))
         count_before = cursor.fetchone()[0]
 
-        # Longueurs max volontairement un peu EN DESSOUS du schéma documenté (NVARCHAR(50)/(255))
-        # — la table réelle sur un serveur donné peut différer de ce schéma (déjà observé deux
-        # fois le 2026-11-19 : colonne manquante, puis colonne plus étroite que prévu, "buffer
-        # 100" alors que le schéma documente 50) ; mieux vaut une marge de sécurité que
-        # recalibrer à chaque nouvelle surprise de schéma.
+        # Longueurs max volontairement un peu EN DESSOUS du schéma documenté — la table réelle
+        # sur un serveur donné peut différer de ce schéma (déjà observé deux fois le 2026-11-19 :
+        # colonne manquante, puis colonne plus étroite que prévu, "buffer 100" alors que le
+        # schéma documente 50) ; mieux vaut une marge de sécurité que recalibrer à chaque
+        # nouvelle surprise de schéma.
         TICKET_NUMBER_MAX_LEN = 20
         TICKET_SERIES_MAX_LEN = 10
         TICKET_ID_MAX_LEN = 50
+        TILL_CODE_MAX_LEN = 20
+        DEPT_CODE_MAX_LEN = 50
+        DEPT_NAME_MAX_LEN = 250
+        NAME_MAX_LEN = 250
+        CODE_MAX_LEN = 50
         EAN_MAX_LEN = 50
+        SERIAL_MAX_LEN = 100
         LABEL_MAX_LEN = 250
+        MOTIVE_MAX_LEN = 250
 
         params_list = []
         for row in valid_rows:
@@ -331,11 +411,34 @@ def insert_rows(shop_reference: str, pos_id: str, rows: list) -> int:
             ticket_series = _scalar(ticket_series_raw, max_len=TICKET_SERIES_MAX_LEN)
             ticket_id = _scalar(ticket_id_raw, max_len=TICKET_ID_MAX_LEN)
             ean = _scalar(row.get("ean"), max_len=EAN_MAX_LEN)
+
+            dept_code_raw, dept_name_raw = _split_department(row.get("department"))
+            till_raw, cashier_name_raw, cashier_code_raw, seller_name_raw, seller_code_raw, loyalty_raw = (
+                _receipt_extra_fields(receipt_info_by_id.get(ticket_id_raw))
+            )
+
             params_list.append((
-                shop_reference, pos_id, ticket_number, ticket_series, ticket_id, ean,
+                shop_reference, pos_id,
+                _scalar(till_raw, max_len=TILL_CODE_MAX_LEN),
+                ticket_number, ticket_series, ticket_id,
+                _scalar(dept_code_raw, max_len=DEPT_CODE_MAX_LEN),
+                _scalar(dept_name_raw, max_len=DEPT_NAME_MAX_LEN),
+                _scalar(cashier_name_raw, max_len=NAME_MAX_LEN),
+                _scalar(cashier_code_raw, max_len=CODE_MAX_LEN),
+                _scalar(seller_name_raw, max_len=NAME_MAX_LEN),
+                _scalar(seller_code_raw, max_len=CODE_MAX_LEN),
+                ean,
+                _scalar(row.get("serial_number"), max_len=SERIAL_MAX_LEN),
+                _scalar(row.get("input_ean"), max_len=EAN_MAX_LEN),
+                _numeric(row.get("original_price")), _numeric(row.get("forced_price")),
+                _numeric(row.get("quantity")),
+                _numeric(row.get("total_incl_tax")), _numeric(row.get("total_excl_tax")),
+                _numeric(row.get("total_vat")), _numeric(row.get("vat_rate")),
+                _numeric(row.get("discount")),
                 _scalar(row.get("label_1"), max_len=LABEL_MAX_LEN),
-                _numeric(row.get("quantity")), _numeric(row.get("total_excl_tax")),
-                _numeric(row.get("total_incl_tax")), _format_sale_date(row.get("date")),
+                _scalar(loyalty_raw, max_len=CODE_MAX_LEN),
+                _scalar(row.get("motive_text"), max_len=MOTIVE_MAX_LEN),
+                _format_sale_date(row.get("date")),
                 ticket_number, ticket_series, ean, shop_reference,
             ))
         try:
@@ -354,10 +457,10 @@ def insert_rows(shop_reference: str, pos_id: str, rows: list) -> int:
                 except Exception as row_err:
                     conn.rollback()
                     raise RuntimeError(
-                        f"Insertion DB échouée sur la ligne {i} (ticket_number={params[2]!r}, "
-                        f"ticket_series={params[3]!r}, ean={params[5]!r}, quantity={params[7]!r}, "
-                        f"total_excl_tax={params[8]!r}, total_incl_tax={params[9]!r}, "
-                        f"date={params[10]!r}) : {row_err}"
+                        f"Insertion DB échouée sur la ligne {i} (ticket_number={params[3]!r}, "
+                        f"ticket_series={params[4]!r}, ean={params[12]!r}, quantity={params[17]!r}, "
+                        f"total_incl_tax={params[18]!r}, total_excl_tax={params[19]!r}, "
+                        f"date={params[-5]!r}) : {row_err}"
                     ) from batch_err
 
         cursor.execute(count_sql, (shop_reference,))

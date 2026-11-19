@@ -82,16 +82,31 @@ def fetch_product_lines_page(shop: dict, date_start, date_end, page: int) -> dic
         "page": page,
         "page_size": PAGE_SIZE,
     }
-    # PRODUCT_LINE_FIELDS dans .env permet un appel de diagnostic SANS filtre "fields" (toutes
-    # les colonnes RPOS renvoyées) pour découvrir les vrais noms de champs disponibles (ex:
-    # département, caissier, vendeur, remises...) — mettre PRODUCT_LINE_FIELDS="" (vide) dans
-    # .env pour ça. Absent -> comportement normal (liste de champs actuelle).
-    fields = os.environ.get(
-        "PRODUCT_LINE_FIELDS", "ean,label_1,quantity,total_incl_tax,total_excl_tax,date,receipt"
+    # PRODUCT_LINE_FIELDS dans .env permet de surcharger la liste de champs demandés à RPOS (vide
+    # -> aucun filtre, RPOS renvoie tout) pour du diagnostic ponctuel. Par défaut, liste complète
+    # des champs utilisés par le nouvel export (cf. db_writer.py/csv_writer.py) — déterminée par
+    # inspection réelle de la réponse RPOS le 2026-11-19 (voir src/diag_fields.py).
+    default_fields = (
+        "ean,input_ean,serial_number,label_1,quantity,total_incl_tax,total_excl_tax,"
+        "total_vat,vat_rate,discount,original_price,forced_price,date,receipt,"
+        "department,motive_text"
     )
+    fields = os.environ.get("PRODUCT_LINE_FIELDS", default_fields)
     if fields:
         params["fields"] = fields
     return _rpos_get(shop, "/api/product_line/", params)
+
+
+def fetch_receipt_info(shop: dict, receipt_id: str) -> dict:
+    """Récupère caisse/caissier/carte fidélité pour UN ticket donné, via /api/receipt/ — ces
+    informations n'existent pas dans /api/product_line/ (confirmé par inspection réelle le
+    2026-11-19, voir src/diag_fields.py), uniquement sur l'entité ticket elle-même. Un seul appel
+    par ticket (pas par ligne produit) : l'appelant doit mettre le résultat en cache par
+    receipt_id (plusieurs lignes produit partagent le même ticket).
+    """
+    data = _rpos_get(shop, "/api/receipt/", {"id": receipt_id, "page_size": 1})
+    results = data.get("results", [])
+    return results[0] if results else {}
 
 
 def fetch_all_product_lines(shop: dict, date_start, date_end, on_page) -> dict:
