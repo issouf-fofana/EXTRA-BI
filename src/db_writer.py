@@ -95,15 +95,23 @@ def _format_sale_date(raw):
     return raw
 
 
-def _scalar(value):
+def _scalar(value, max_len=None):
     """Convertit une valeur RPOS en quelque chose que pyodbc sait envoyer comme paramètre SQL.
     RPOS imbrique parfois un champ attendu "simple" dans un objet (vu dans d'autres endpoints de
     l'API, ex: supplier -> {"name": ...}) — pyodbc lève "Unknown object type dict during
     describe" sur un dict/list brut (rencontré en conditions réelles le 2026-11-19, magasin 110).
-    Un dict/list est sérialisé en JSON compact plutôt que de faire planter toute la tranche ;
-    toute autre valeur (str/int/float/None) passe telle quelle."""
+    Un dict/list est sérialisé en JSON compact plutôt que de faire planter toute la tranche.
+
+    max_len, si fourni, tronque le résultat à cette longueur — la colonne cible est NVARCHAR(N)
+    et une valeur plus longue fait échouer toute la tranche (SQL "String data, right truncation",
+    rencontré en conditions réelles le 2026-11-19 juste après l'ajout de la sérialisation JSON
+    ci-dessus, qui peut produire une chaîne plus longue que le champ brut d'origine). Tronquer
+    plutôt que planter : on préfère une valeur partielle à un magasin bloqué en boucle de retry ;
+    le CSV (sans cette limite) garde toujours la valeur complète."""
     if isinstance(value, (dict, list)):
-        return json.dumps(value, ensure_ascii=False)
+        value = json.dumps(value, ensure_ascii=False)
+    if max_len is not None and isinstance(value, str) and len(value) > max_len:
+        value = value[:max_len]
     return value
 
 
@@ -236,16 +244,27 @@ def insert_rows(shop_reference: str, pos_id: str, rows: list) -> int:
         cursor.execute(count_sql, (shop_reference,))
         count_before = cursor.fetchone()[0]
 
+        # Longueurs max volontairement un peu EN DESSOUS du schéma documenté (NVARCHAR(50)/(255))
+        # — la table réelle sur un serveur donné peut différer de ce schéma (déjà observé deux
+        # fois le 2026-11-19 : colonne manquante, puis colonne plus étroite que prévu, "buffer
+        # 100" alors que le schéma documente 50) ; mieux vaut une marge de sécurité que
+        # recalibrer à chaque nouvelle surprise de schéma.
+        RECEIPT_MAX_LEN = 50
+        EAN_MAX_LEN = 50
+        LABEL_MAX_LEN = 250
+
         params_list = []
         for row in valid_rows:
             # _scalar() : receipt/ean ne servent aussi de clé anti-doublon que sous forme
             # scalaire — s'ils arrivent imbriqués (dict/list) côté RPOS, on les sérialise AVANT
             # de les dupliquer dans la clause WHERE, pour que la valeur insérée et la valeur
-            # comparée dans WHERE NOT EXISTS soient identiques.
-            receipt = _scalar(row.get("receipt"))
-            ean = _scalar(row.get("ean"))
+            # comparée dans WHERE NOT EXISTS soient identiques. Troncature incluse : une clé
+            # anti-doublon tronquée reste cohérente avec elle-même (même troncature des deux
+            # côtés), même si elle devient théoriquement moins précise sur des valeurs énormes.
+            receipt = _scalar(row.get("receipt"), max_len=RECEIPT_MAX_LEN)
+            ean = _scalar(row.get("ean"), max_len=EAN_MAX_LEN)
             params_list.append((
-                shop_reference, pos_id, receipt, ean, _scalar(row.get("label_1")),
+                shop_reference, pos_id, receipt, ean, _scalar(row.get("label_1"), max_len=LABEL_MAX_LEN),
                 _scalar(row.get("quantity")), _scalar(row.get("total_excl_tax")),
                 _scalar(row.get("total_incl_tax")), _format_sale_date(row.get("date")),
                 receipt, ean, shop_reference,

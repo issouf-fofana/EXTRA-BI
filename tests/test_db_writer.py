@@ -224,6 +224,29 @@ class TestInsertRows(unittest.TestCase):
         self.assertIsInstance(receipt_param, str)  # jamais un dict brut envoyé à pyodbc
         self.assertIn("T001", receipt_param)
 
+    def test_oversized_field_is_truncated_not_sent_raw(self):
+        """Rencontré en conditions réelles le 2026-11-19, juste après la correction du cas
+        précédent (dict sérialisé en JSON) : "String data, right truncation: length 222 buffer
+        100" — le JSON produit pour un receipt imbriqué dépassait la largeur de colonne réelle.
+        Doit tronquer plutôt que planter."""
+        fake_conn = FakeConnection()
+        huge_receipt = {"id": "r1", "extra": "x" * 300}  # JSON résultant > 50 caractères
+        rows = [{
+            "ean": "EAN1", "receipt": huge_receipt,
+            "label_1": "A" * 500, "quantity": "1",
+            "total_excl_tax": "10", "total_incl_tax": "12", "date": "2026-11-17T10:00:00",
+        }]
+        with mock.patch.object(db_writer, "_connection", return_value=fake_conn):
+            inserted = db_writer.insert_rows("035", "pos4", rows)
+        self.assertEqual(inserted, 1)
+        _sql, params_list = fake_conn.cursor_obj.executemany_calls[0]
+        receipt_param, label_param = params_list[0][2], params_list[0][4]
+        self.assertLessEqual(len(receipt_param), 50)
+        self.assertLessEqual(len(label_param), 250)
+        # La clé anti-doublon (receipt dans l'INSERT et dans le WHERE) doit être tronquée de
+        # façon identique des deux côtés pour rester cohérente.
+        self.assertEqual(params_list[0][2], params_list[0][9])
+
     def test_all_rows_invalid_does_not_open_connection(self):
         rows = [{"ean": None, "receipt": None}]
         with mock.patch.object(db_writer, "_connection") as mock_conn:
