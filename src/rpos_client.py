@@ -5,6 +5,7 @@
 TLS auto-signé côté RPOS : vérification désactivée volontairement (réseau interne Prosuma,
 jamais exposé publiquement).
 """
+import os
 import time
 import urllib3
 import requests
@@ -74,14 +75,23 @@ def fetch_product_lines_page(shop: dict, date_start, date_end, page: int) -> dic
     shop["shop_id"] doit être l'UUID RPOS (voir resolve_shop_id), jamais le code magasin humain.
     """
     fmt = lambda d: d.strftime("%Y-%m-%dT%H:%M:%S")
-    return _rpos_get(shop, "/api/product_line/", {
+    params = {
         "shop": shop["shop_id"],
         "date_0": fmt(date_start),
         "date_1": fmt(date_end),
         "page": page,
         "page_size": PAGE_SIZE,
-        "fields": "ean,label_1,quantity,total_incl_tax,total_excl_tax,date,receipt",
-    })
+    }
+    # PRODUCT_LINE_FIELDS dans .env permet un appel de diagnostic SANS filtre "fields" (toutes
+    # les colonnes RPOS renvoyées) pour découvrir les vrais noms de champs disponibles (ex:
+    # département, caissier, vendeur, remises...) — mettre PRODUCT_LINE_FIELDS="" (vide) dans
+    # .env pour ça. Absent -> comportement normal (liste de champs actuelle).
+    fields = os.environ.get(
+        "PRODUCT_LINE_FIELDS", "ean,label_1,quantity,total_incl_tax,total_excl_tax,date,receipt"
+    )
+    if fields:
+        params["fields"] = fields
+    return _rpos_get(shop, "/api/product_line/", params)
 
 
 def fetch_all_product_lines(shop: dict, date_start, date_end, on_page) -> dict:
