@@ -266,37 +266,41 @@ elle-même (voir ci-dessus pour le coût des appels `/api/receipt/`).
 Nécessite juste que le compte `DB_USER` ait le droit `CREATE TABLE` sur `DB_NAME` (en plus de
 `INSERT`/`SELECT`). Schéma exact créé automatiquement, pour référence :
 
+Les noms de colonnes reprennent EXACTEMENT l'intitulé français demandé par l'utilisateur
+(espaces et accents compris), entre crochets dans le SQL généré automatiquement — alignés sur la
+table d'un autre projet existant auquel cette base doit pouvoir se brancher sans adaptation.
+
 ```sql
 CREATE TABLE ventes_asten_2026 (
-    id                   BIGINT IDENTITY(1,1) PRIMARY KEY,
-    shop_reference       NVARCHAR(20)    NOT NULL,
-    till_code            NVARCHAR(20)    NULL,   -- caisse (receipt.pos.code)
-    ticket_number        NVARCHAR(20)    NULL,   -- n° ticket (receipt.nb)
-    ticket_series        NVARCHAR(10)    NULL,   -- série ticket (receipt.series)
-    ticket_id            NVARCHAR(50)    NULL,   -- id ticket, UUID RPOS (receipt.id)
-    department_code      NVARCHAR(50)    NULL,   -- code département (department.code)
-    department_name      NVARCHAR(255)   NULL,   -- nom département (department.name)
-    cashier_name         NVARCHAR(255)   NULL,   -- caissier (receipt.cashier.name)
-    cashier_code         NVARCHAR(50)    NULL,   -- code caissier (receipt.cashier.code)
-    seller_name          NVARCHAR(255)   NULL,   -- vendeur (= cashier_name, pas de source distincte)
-    seller_code          NVARCHAR(50)    NULL,   -- code vendeur (= cashier_code, idem)
-    ean                  NVARCHAR(50)    NOT NULL,
-    serial_number        NVARCHAR(100)   NULL,   -- EAN D.L.V. / variante / N° de lot
-    input_ean            NVARCHAR(50)    NULL,   -- EAN saisi
-    original_price       DECIMAL(18,2)   NULL,   -- prix d'origine
-    forced_price         DECIMAL(18,2)   NULL,   -- prix forcé
-    quantity              DECIMAL(18,3)  NULL,   -- quantité vendue
-    total_incl_tax       DECIMAL(18,2)   NULL,   -- CA T.T.C.
-    total_excl_tax       DECIMAL(18,2)   NULL,   -- CA H.T.
-    total_vat            DECIMAL(18,2)   NULL,   -- total T.V.A.
-    vat_rate             DECIMAL(9,2)    NULL,   -- taux T.V.A.
-    discount             DECIMAL(18,2)   NULL,   -- remises
-    label_1              NVARCHAR(255)   NULL,   -- libellé produit
-    loyalty_card_number  NVARCHAR(50)    NULL,   -- carte de fidélité (receipt.loyalty_card_number)
-    motive_text          NVARCHAR(255)   NULL,   -- motif
-    sale_date            DATETIME2       NULL,
-    inserted_at          DATETIME2       NOT NULL DEFAULT SYSUTCDATETIME(),
-    CONSTRAINT UQ_ventes_asten_2026_dedup UNIQUE (ticket_number, ticket_series, ean, shop_reference)
+    id                                   BIGINT IDENTITY(1,1) PRIMARY KEY,
+    [numéro magasin]                     NVARCHAR(20)    NOT NULL,
+    [caisse]                             NVARCHAR(20)    NULL,   -- receipt.pos.code
+    [n° ticket]                          NVARCHAR(20)    NULL,   -- receipt.nb
+    [série ticket]                       NVARCHAR(10)    NULL,   -- receipt.series
+    [id ticket]                          NVARCHAR(50)    NULL,   -- UUID RPOS, receipt.id
+    [code département]                  NVARCHAR(50)    NULL,   -- department.code
+    [nom département]                   NVARCHAR(255)   NULL,   -- department.name
+    [caissier]                           NVARCHAR(255)   NULL,   -- receipt.cashier.name
+    [code caissier]                      NVARCHAR(50)    NULL,   -- receipt.cashier.code
+    [vendeur]                            NVARCHAR(255)   NULL,   -- = caissier, pas de source distincte
+    [code vendeur]                       NVARCHAR(50)    NULL,   -- = code caissier, idem
+    [EAN]                                NVARCHAR(50)    NOT NULL,
+    [EAN D.L.V. / variante / N° de lot]  NVARCHAR(100)   NULL,
+    [EAN saisi]                          NVARCHAR(50)    NULL,
+    [prix d'origine]                     DECIMAL(18,2)   NULL,
+    [prix forcé]                         DECIMAL(18,2)   NULL,
+    [quantité vendue]                    DECIMAL(18,3)   NULL,
+    [CA T.T.C.]                          DECIMAL(18,2)   NULL,
+    [CA H.T.]                            DECIMAL(18,2)   NULL,
+    [total T.V.A.]                       DECIMAL(18,2)   NULL,
+    [taux T.V.A.]                        DECIMAL(9,2)    NULL,
+    [remises]                            DECIMAL(18,2)   NULL,
+    [Libellé produit]                    NVARCHAR(255)   NULL,
+    [carte de fidélité]                  NVARCHAR(50)    NULL,   -- receipt.loyalty_card_number
+    [motif]                              NVARCHAR(255)   NULL,
+    [date]                               DATETIME2       NULL,
+    inserted_at                          DATETIME2       NOT NULL DEFAULT SYSUTCDATETIME(),
+    CONSTRAINT UQ_ventes_asten_2026_dedup UNIQUE ([n° ticket], [série ticket], [EAN], [numéro magasin])
 );
 ```
 

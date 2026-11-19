@@ -80,20 +80,20 @@ def _table_name() -> str:
 # regroupe executemany en un seul batch côté driver quand fast_executemany est activé.
 _INSERT_SQL_TEMPLATE = """
 INSERT INTO {table} (
-    shop_reference, till_code, ticket_number, ticket_series, ticket_id,
-    department_code, department_name, cashier_name, cashier_code, seller_name, seller_code,
-    ean, serial_number, input_ean, original_price, forced_price, quantity,
-    total_incl_tax, total_excl_tax, total_vat, vat_rate, discount, label_1,
-    loyalty_card_number, motive_text, sale_date
+    [numéro magasin], [caisse], [n° ticket], [série ticket], [id ticket],
+    [code département], [nom département], [caissier], [code caissier], [vendeur], [code vendeur],
+    [EAN], [EAN D.L.V. / variante / N° de lot], [EAN saisi], [prix d'origine], [prix forcé], [quantité vendue],
+    [CA T.T.C.], [CA H.T.], [total T.V.A.], [taux T.V.A.], [remises], [Libellé produit],
+    [carte de fidélité], [motif], [date]
 )
 SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 WHERE NOT EXISTS (
     SELECT 1 FROM {table}
-    WHERE ticket_number = ? AND ticket_series = ? AND ean = ? AND shop_reference = ?
+    WHERE [n° ticket] = ? AND [série ticket] = ? AND [EAN] = ? AND [numéro magasin] = ?
 );
 """
 
-_COUNT_SQL_TEMPLATE = "SELECT COUNT(*) FROM {table} WHERE shop_reference = ?;"
+_COUNT_SQL_TEMPLATE = "SELECT COUNT(*) FROM {table} WHERE [numéro magasin] = ?;"
 
 
 def _format_sale_date(raw):
@@ -214,35 +214,35 @@ _CREATE_TABLE_SQL_TEMPLATE = """
 IF OBJECT_ID(N'dbo.{table_unquoted}', N'U') IS NULL
 BEGIN
     CREATE TABLE {table} (
-        id                   BIGINT IDENTITY(1,1) PRIMARY KEY,
-        shop_reference       NVARCHAR(20)    NOT NULL,
-        till_code            NVARCHAR(20)    NULL,
-        ticket_number        NVARCHAR(20)    NULL,
-        ticket_series        NVARCHAR(10)    NULL,
-        ticket_id            NVARCHAR(50)    NULL,
-        department_code      NVARCHAR(50)    NULL,
-        department_name      NVARCHAR(255)   NULL,
-        cashier_name         NVARCHAR(255)   NULL,
-        cashier_code         NVARCHAR(50)    NULL,
-        seller_name          NVARCHAR(255)   NULL,
-        seller_code          NVARCHAR(50)    NULL,
-        ean                  NVARCHAR(50)    NOT NULL,
-        serial_number        NVARCHAR(100)   NULL,
-        input_ean            NVARCHAR(50)    NULL,
-        original_price       DECIMAL(18,2)   NULL,
-        forced_price         DECIMAL(18,2)   NULL,
-        quantity             DECIMAL(18,3)   NULL,
-        total_incl_tax       DECIMAL(18,2)   NULL,
-        total_excl_tax       DECIMAL(18,2)   NULL,
-        total_vat            DECIMAL(18,2)   NULL,
-        vat_rate             DECIMAL(9,2)    NULL,
-        discount             DECIMAL(18,2)   NULL,
-        label_1              NVARCHAR(255)   NULL,
-        loyalty_card_number  NVARCHAR(50)    NULL,
-        motive_text          NVARCHAR(255)   NULL,
-        sale_date            DATETIME2       NULL,
-        inserted_at          DATETIME2       NOT NULL DEFAULT SYSUTCDATETIME(),
-        CONSTRAINT UQ_{table_unquoted}_dedup UNIQUE (ticket_number, ticket_series, ean, shop_reference)
+        id                                        BIGINT IDENTITY(1,1) PRIMARY KEY,
+        [numéro magasin]                          NVARCHAR(20)    NOT NULL,
+        [caisse]                                   NVARCHAR(20)    NULL,
+        [n° ticket]                                NVARCHAR(20)    NULL,
+        [série ticket]                             NVARCHAR(10)    NULL,
+        [id ticket]                                NVARCHAR(50)    NULL,
+        [code département]                        NVARCHAR(50)    NULL,
+        [nom département]                         NVARCHAR(255)   NULL,
+        [caissier]                                 NVARCHAR(255)   NULL,
+        [code caissier]                            NVARCHAR(50)    NULL,
+        [vendeur]                                  NVARCHAR(255)   NULL,
+        [code vendeur]                             NVARCHAR(50)    NULL,
+        [EAN]                                      NVARCHAR(50)    NOT NULL,
+        [EAN D.L.V. / variante / N° de lot]        NVARCHAR(100)   NULL,
+        [EAN saisi]                                NVARCHAR(50)    NULL,
+        [prix d'origine]                           DECIMAL(18,2)   NULL,
+        [prix forcé]                               DECIMAL(18,2)   NULL,
+        [quantité vendue]                          DECIMAL(18,3)   NULL,
+        [CA T.T.C.]                                DECIMAL(18,2)   NULL,
+        [CA H.T.]                                  DECIMAL(18,2)   NULL,
+        [total T.V.A.]                             DECIMAL(18,2)   NULL,
+        [taux T.V.A.]                              DECIMAL(9,2)    NULL,
+        [remises]                                  DECIMAL(18,2)   NULL,
+        [Libellé produit]                          NVARCHAR(255)   NULL,
+        [carte de fidélité]                        NVARCHAR(50)    NULL,
+        [motif]                                    NVARCHAR(255)   NULL,
+        [date]                                     DATETIME2       NULL,
+        inserted_at                                DATETIME2       NOT NULL DEFAULT SYSUTCDATETIME(),
+        CONSTRAINT UQ_{table_unquoted}_dedup UNIQUE ([n° ticket], [série ticket], [EAN], [numéro magasin])
     );
 END;
 """
@@ -250,37 +250,37 @@ END;
 # Colonnes attendues par insert_rows()/les requêtes de ce module, avec le type à utiliser pour
 # un ALTER TABLE ADD si la table existait déjà (créée par un autre moyen, avec un schéma
 # incomplet — cas réel rencontré le 2026-11-19 : table ventes_asten_2026 préexistante sans
-# shop_reference). Toujours NULL ici, même pour les colonnes NOT NULL du CREATE TABLE neuf :
+# [numéro magasin]). Toujours NULL ici, même pour les colonnes NOT NULL du CREATE TABLE neuf :
 # SQL Server refuse d'ajouter une colonne NOT NULL sans DEFAULT sur une table qui a déjà des
 # lignes, et on ne veut jamais faire échouer un ajout de colonne à cause de ça — mieux vaut une
 # colonne NULL ajoutée avec succès qu'un ALTER TABLE qui plante.
 _EXPECTED_COLUMNS = {
-    "shop_reference": "NVARCHAR(20) NULL",
-    "till_code": "NVARCHAR(20) NULL",
-    "ticket_number": "NVARCHAR(20) NULL",
-    "ticket_series": "NVARCHAR(10) NULL",
-    "ticket_id": "NVARCHAR(50) NULL",
-    "department_code": "NVARCHAR(50) NULL",
-    "department_name": "NVARCHAR(255) NULL",
-    "cashier_name": "NVARCHAR(255) NULL",
-    "cashier_code": "NVARCHAR(50) NULL",
-    "seller_name": "NVARCHAR(255) NULL",
-    "seller_code": "NVARCHAR(50) NULL",
-    "ean": "NVARCHAR(50) NULL",
-    "serial_number": "NVARCHAR(100) NULL",
-    "input_ean": "NVARCHAR(50) NULL",
-    "original_price": "DECIMAL(18,2) NULL",
-    "forced_price": "DECIMAL(18,2) NULL",
-    "quantity": "DECIMAL(18,3) NULL",
-    "total_incl_tax": "DECIMAL(18,2) NULL",
-    "total_excl_tax": "DECIMAL(18,2) NULL",
-    "total_vat": "DECIMAL(18,2) NULL",
-    "vat_rate": "DECIMAL(9,2) NULL",
-    "discount": "DECIMAL(18,2) NULL",
-    "label_1": "NVARCHAR(255) NULL",
-    "loyalty_card_number": "NVARCHAR(50) NULL",
-    "motive_text": "NVARCHAR(255) NULL",
-    "sale_date": "DATETIME2 NULL",
+    "numéro magasin": "NVARCHAR(20) NULL",
+    "caisse": "NVARCHAR(20) NULL",
+    "n° ticket": "NVARCHAR(20) NULL",
+    "série ticket": "NVARCHAR(10) NULL",
+    "id ticket": "NVARCHAR(50) NULL",
+    "code département": "NVARCHAR(50) NULL",
+    "nom département": "NVARCHAR(255) NULL",
+    "caissier": "NVARCHAR(255) NULL",
+    "code caissier": "NVARCHAR(50) NULL",
+    "vendeur": "NVARCHAR(255) NULL",
+    "code vendeur": "NVARCHAR(50) NULL",
+    "EAN": "NVARCHAR(50) NULL",
+    "EAN D.L.V. / variante / N° de lot": "NVARCHAR(100) NULL",
+    "EAN saisi": "NVARCHAR(50) NULL",
+    "prix d'origine": "DECIMAL(18,2) NULL",
+    "prix forcé": "DECIMAL(18,2) NULL",
+    "quantité vendue": "DECIMAL(18,3) NULL",
+    "CA T.T.C.": "DECIMAL(18,2) NULL",
+    "CA H.T.": "DECIMAL(18,2) NULL",
+    "total T.V.A.": "DECIMAL(18,2) NULL",
+    "taux T.V.A.": "DECIMAL(9,2) NULL",
+    "remises": "DECIMAL(18,2) NULL",
+    "Libellé produit": "NVARCHAR(255) NULL",
+    "carte de fidélité": "NVARCHAR(50) NULL",
+    "motif": "NVARCHAR(255) NULL",
+    "date": "DATETIME2 NULL",
 }
 
 _EXISTING_COLUMNS_SQL = "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = ?;"

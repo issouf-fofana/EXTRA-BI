@@ -40,12 +40,12 @@ class FakeCursor:
         # toutes les colonnes attendues sont là (table neuve/complète), un test peut en
         # retirer pour simuler une table préexistante avec un schéma incomplet.
         self._existing_columns = existing_columns if existing_columns is not None else {
-            "shop_reference", "till_code", "ticket_number", "ticket_series", "ticket_id",
-            "department_code", "department_name", "cashier_name", "cashier_code",
-            "seller_name", "seller_code", "ean", "serial_number", "input_ean",
-            "original_price", "forced_price", "quantity", "total_incl_tax", "total_excl_tax",
-            "total_vat", "vat_rate", "discount", "label_1", "loyalty_card_number",
-            "motive_text", "sale_date",
+            "numéro magasin", "caisse", "n° ticket", "série ticket", "id ticket",
+            "code département", "nom département", "caissier", "code caissier",
+            "vendeur", "code vendeur", "EAN", "EAN D.L.V. / variante / N° de lot", "EAN saisi",
+            "prix d'origine", "prix forcé", "quantité vendue", "CA T.T.C.", "CA H.T.",
+            "total T.V.A.", "taux T.V.A.", "remises", "Libellé produit", "carte de fidélité",
+            "motif", "date",
         }
 
     def execute(self, sql, params=None):
@@ -216,7 +216,7 @@ class TestInsertRows(unittest.TestCase):
         self.assertEqual(len(fake_conn.cursor_obj.executemany_calls), 1)
         sql, params_list = fake_conn.cursor_obj.executemany_calls[0]
         self.assertIn("WHERE NOT EXISTS", sql)
-        self.assertIn("ticket_number = ? AND ticket_series = ? AND ean = ? AND shop_reference = ?", sql)
+        self.assertIn("[n° ticket] = ? AND [série ticket] = ? AND [EAN] = ? AND [numéro magasin] = ?", sql)
         # Les 4 derniers paramètres de chaque ligne sont la clé anti-doublon du WHERE NOT EXISTS
         self.assertEqual(params_list[0][-4:], ("1000", "1", "EAN0", "035"))
 
@@ -359,28 +359,28 @@ class TestInsertRows(unittest.TestCase):
 
         sql, _ = fake_conn.cursor_obj.executed[0]
         self.assertIn("IF OBJECT_ID", sql)
-        self.assertIn("UNIQUE (ticket_number, ticket_series, ean, shop_reference)", sql)
+        self.assertIn("UNIQUE ([n° ticket], [série ticket], [EAN], [numéro magasin])", sql)
 
-    def test_preexisting_table_missing_shop_reference_gets_column_added(self):
+    def test_preexisting_table_missing_numero_magasin_gets_column_added(self):
         """Cas réel rencontré le 2026-11-19 : ventes_asten_2026 existait déjà sur le serveur,
-        créée par un autre moyen, sans la colonne shop_reference. insert_rows() échouait avec
-        "Nom de colonne non valide : 'shop_reference'" (SQL 207). Doit maintenant ajouter la
-        colonne manquante plutôt que d'échouer, sans toucher aux colonnes déjà là."""
+        créée par un autre moyen, sans la colonne "numéro magasin" (shop_reference à l'époque).
+        insert_rows() échouait avec "Nom de colonne non valide" (SQL 207). Doit maintenant
+        ajouter la colonne manquante plutôt que d'échouer, sans toucher aux colonnes déjà là."""
         existing = {
-            "till_code", "ticket_number", "ticket_series", "ticket_id",
-            "department_code", "department_name", "cashier_name", "cashier_code",
-            "seller_name", "seller_code", "ean", "serial_number", "input_ean",
-            "original_price", "forced_price", "quantity", "total_incl_tax", "total_excl_tax",
-            "total_vat", "vat_rate", "discount", "label_1", "loyalty_card_number",
-            "motive_text", "sale_date",
-        }  # shop_reference manque
+            "caisse", "n° ticket", "série ticket", "id ticket",
+            "code département", "nom département", "caissier", "code caissier",
+            "vendeur", "code vendeur", "EAN", "EAN D.L.V. / variante / N° de lot", "EAN saisi",
+            "prix d'origine", "prix forcé", "quantité vendue", "CA T.T.C.", "CA H.T.",
+            "total T.V.A.", "taux T.V.A.", "remises", "Libellé produit", "carte de fidélité",
+            "motif", "date",
+        }  # numéro magasin manque
         fake_conn = FakeConnection(existing_columns=existing)
         with mock.patch.object(db_writer, "_connection", return_value=fake_conn):
             db_writer.insert_rows("035", make_rows(1))
 
         alter_statements = fake_conn.cursor_obj.alter_table_calls
         self.assertEqual(len(alter_statements), 1)
-        self.assertIn("shop_reference", alter_statements[0])
+        self.assertIn("numéro magasin", alter_statements[0])
         self.assertIn("NULL", alter_statements[0])  # jamais NOT NULL sur un ALTER ADD
 
     def test_table_with_all_columns_already_present_gets_no_alter(self):
