@@ -50,9 +50,10 @@ class TestSyncPeriod(unittest.TestCase):
                         run_module.sync_shop(shop)
 
                     saved_until = sync_state.get_last_synced_until("035")
-                    # last_synced_until doit être l'heure du lancement (14:37:22), pas la fin de
-                    # la journée d'hier.
-                    self.assertEqual(saved_until, fixed_now)
+                    # last_synced_until doit être l'heure du lancement (14:37:22) MOINS la marge
+                    # de sécurité (NOW_SAFETY_MARGIN_MINUTES), jamais la fin de la journée d'hier.
+                    expected = fixed_now - timedelta(minutes=run_module.NOW_SAFETY_MARGIN_MINUTES)
+                    self.assertEqual(saved_until, expected)
         finally:
             server.shutdown()
 
@@ -112,9 +113,10 @@ class TestSyncPeriod(unittest.TestCase):
                         mocked_datetime.side_effect = lambda *a, **kw: datetime(*a, **kw)
                         run_module.sync_shop(shop)
 
-                    # last_synced_until doit avoir avancé jusqu'à "maintenant" (14h), pas
-                    # jusqu'à la fin d'une journée calendaire.
-                    self.assertEqual(sync_state.get_last_synced_until("220"), fixed_now)
+                    # last_synced_until doit avoir avancé jusqu'à "maintenant" (14h) MOINS la
+                    # marge de sécurité, pas jusqu'à la fin d'une journée calendaire.
+                    expected = fixed_now - timedelta(minutes=run_module.NOW_SAFETY_MARGIN_MINUTES)
+                    self.assertEqual(sync_state.get_last_synced_until("220"), expected)
         finally:
             server.shutdown()
 

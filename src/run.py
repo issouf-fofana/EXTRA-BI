@@ -46,6 +46,18 @@ BASE_DIR = os.path.join(os.path.dirname(__file__), "..")
 load_dotenv(os.path.join(BASE_DIR, ".env"))
 OUTPUT_DIR = os.environ.get("OUTPUT_DIR", os.path.join(BASE_DIR, "data", "output"))
 OVERLAP_MINUTES = 30  # même marge de sécurité que REASSORT_AUTO, pour ne jamais perdre de ventes à la frontière de fenêtre
+
+# Marge de sécurité retirée à "maintenant" pour la borne de fin de la synchro incrémentale (pas
+# pour --date/--from/--to/backfill, qui portent sur des périodes déjà passées et stables). Sans
+# ça, date_end=now() pointe sur un instant où RPOS peut encore être en train d'indexer les toutes
+# dernières ventes : observé en conditions réelles le 2026-11-19 sur un magasin à fort volume, le
+# "count" annoncé par RPOS augmentait entre deux appels identiques sur la même fenêtre de dates
+# (6915 -> 6924 -> 6936 -> 6951), faisant échouer la réconciliation 3 fois de suite sans jamais
+# converger. Les ventes des quelques dernières minutes sont rattrapées au passage suivant grâce à
+# OVERLAP_MINUTES, donc cette marge ne perd jamais de données, elle évite juste d'interroger RPOS
+# sur une fenêtre encore "chaude".
+NOW_SAFETY_MARGIN_MINUTES = 2
+
 MAX_SHOP_ATTEMPTS = chunked_sync.MAX_SHOP_ATTEMPTS
 
 # Taille d'une tranche temporelle (en jours). La période totale à récupérer (24h en synchro, ou
@@ -157,6 +169,10 @@ def sync_shop(shop: dict, forced_date: date = None, forced_range: tuple = None) 
     fourni (validé en amont par main()). Retourne le nombre total de lignes récupérées.
     """
     now = datetime.now(timezone.utc)
+    # Jamais interroger RPOS jusqu'à l'instant présent exact — cf. NOW_SAFETY_MARGIN_MINUTES :
+    # la synchro incrémentale rattrape toujours ces quelques dernières minutes au passage
+    # suivant (OVERLAP_MINUTES), donc rien n'est jamais perdu.
+    safe_now = now - timedelta(minutes=NOW_SAFETY_MARGIN_MINUTES)
 
     if forced_date is not None:
         date_start, date_end = chunked_sync.day_bounds(forced_date)
@@ -171,7 +187,7 @@ def sync_shop(shop: dict, forced_date: date = None, forced_range: tuple = None) 
     last = sync_state.get_last_synced_until(shop["shop_reference"])
     if last:
         date_start = last - timedelta(minutes=OVERLAP_MINUTES)
-        date_end = now
+        date_end = safe_now
     else:
         # Premier lancement, aucun historique connu pour ce magasin : hier COMPLET (00:00:00)
         # jusqu'à MAINTENANT (pas jusqu'à hier 23:59:59) — demande explicite du 2026-11-17 :
@@ -184,7 +200,7 @@ def sync_shop(shop: dict, forced_date: date = None, forced_range: tuple = None) 
         # last_synced_until, jamais recalés sur minuit.
         yesterday_start, _ = chunked_sync.day_bounds((now - timedelta(days=1)).date())
         date_start = yesterday_start
-        date_end = now
+        date_end = safe_now
 
     print(f"[{shop['shop_reference']}] synchro {date_start.isoformat()} -> {date_end.isoformat()}")
     return _sync_or_backfill(shop, date_start, date_end, "synchro", advance_state=True)
