@@ -125,8 +125,7 @@ class TestRunDbWrite(unittest.TestCase):
                     self.assertTrue(mock_insert.called)
                     args, _ = mock_insert.call_args
                     self.assertEqual(args[0], "035")  # shop_reference
-                    self.assertEqual(args[1], "pos4")  # pos_id
-                    self.assertEqual(len(args[2]), 3)  # les 3 lignes de cette tranche
+                    self.assertEqual(len(args[1]), 3)  # les 3 lignes de cette tranche
 
                     # Le CSV est quand même produit normalement, en plus de la DB
                     files = [f for f in os.listdir(output_dir) if not f.startswith(".")]

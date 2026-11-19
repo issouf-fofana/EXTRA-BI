@@ -80,13 +80,13 @@ def _table_name() -> str:
 # regroupe executemany en un seul batch côté driver quand fast_executemany est activé.
 _INSERT_SQL_TEMPLATE = """
 INSERT INTO {table} (
-    shop_reference, pos_id, till_code, ticket_number, ticket_series, ticket_id,
+    shop_reference, till_code, ticket_number, ticket_series, ticket_id,
     department_code, department_name, cashier_name, cashier_code, seller_name, seller_code,
     ean, serial_number, input_ean, original_price, forced_price, quantity,
     total_incl_tax, total_excl_tax, total_vat, vat_rate, discount, label_1,
     loyalty_card_number, motive_text, sale_date
 )
-SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 WHERE NOT EXISTS (
     SELECT 1 FROM {table}
     WHERE ticket_number = ? AND ticket_series = ? AND ean = ? AND shop_reference = ?
@@ -216,7 +216,6 @@ BEGIN
     CREATE TABLE {table} (
         id                   BIGINT IDENTITY(1,1) PRIMARY KEY,
         shop_reference       NVARCHAR(20)    NOT NULL,
-        pos_id               NVARCHAR(20)    NULL,
         till_code            NVARCHAR(20)    NULL,
         ticket_number        NVARCHAR(20)    NULL,
         ticket_series        NVARCHAR(10)    NULL,
@@ -257,7 +256,6 @@ END;
 # colonne NULL ajoutée avec succès qu'un ALTER TABLE qui plante.
 _EXPECTED_COLUMNS = {
     "shop_reference": "NVARCHAR(20) NULL",
-    "pos_id": "NVARCHAR(20) NULL",
     "till_code": "NVARCHAR(20) NULL",
     "ticket_number": "NVARCHAR(20) NULL",
     "ticket_series": "NVARCHAR(10) NULL",
@@ -345,7 +343,7 @@ def _split_valid_rows(rows: list) -> tuple:
     return valid, skipped
 
 
-def insert_rows(shop_reference: str, pos_id: str, rows: list, receipt_info_by_id: dict = None) -> int:
+def insert_rows(shop_reference: str, rows: list, receipt_info_by_id: dict = None) -> int:
     """Insère `rows` (dicts bruts RPOS : ean, label_1, quantity, total_incl_tax, total_excl_tax,
     date, receipt, department, ...) pour un magasin donné, dans une seule transaction.
 
@@ -418,7 +416,7 @@ def insert_rows(shop_reference: str, pos_id: str, rows: list, receipt_info_by_id
             )
 
             params_list.append((
-                shop_reference, pos_id,
+                shop_reference,
                 _scalar(till_raw, max_len=TILL_CODE_MAX_LEN),
                 ticket_number, ticket_series, ticket_id,
                 _scalar(dept_code_raw, max_len=DEPT_CODE_MAX_LEN),
@@ -457,9 +455,9 @@ def insert_rows(shop_reference: str, pos_id: str, rows: list, receipt_info_by_id
                 except Exception as row_err:
                     conn.rollback()
                     raise RuntimeError(
-                        f"Insertion DB échouée sur la ligne {i} (ticket_number={params[3]!r}, "
-                        f"ticket_series={params[4]!r}, ean={params[12]!r}, quantity={params[17]!r}, "
-                        f"total_incl_tax={params[18]!r}, total_excl_tax={params[19]!r}, "
+                        f"Insertion DB échouée sur la ligne {i} (ticket_number={params[2]!r}, "
+                        f"ticket_series={params[3]!r}, ean={params[11]!r}, quantity={params[16]!r}, "
+                        f"total_incl_tax={params[17]!r}, total_excl_tax={params[18]!r}, "
                         f"date={params[-5]!r}) : {row_err}"
                     ) from batch_err
 

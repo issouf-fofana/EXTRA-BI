@@ -270,7 +270,6 @@ Nécessite juste que le compte `DB_USER` ait le droit `CREATE TABLE` sur `DB_NAM
 CREATE TABLE ventes_asten_2026 (
     id                   BIGINT IDENTITY(1,1) PRIMARY KEY,
     shop_reference       NVARCHAR(20)    NOT NULL,
-    pos_id               NVARCHAR(20)    NULL,
     till_code            NVARCHAR(20)    NULL,   -- caisse (receipt.pos.code)
     ticket_number        NVARCHAR(20)    NULL,   -- n° ticket (receipt.nb)
     ticket_series        NVARCHAR(10)    NULL,   -- série ticket (receipt.series)

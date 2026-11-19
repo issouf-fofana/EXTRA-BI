@@ -40,7 +40,7 @@ class FakeCursor:
         # toutes les colonnes attendues sont là (table neuve/complète), un test peut en
         # retirer pour simuler une table préexistante avec un schéma incomplet.
         self._existing_columns = existing_columns if existing_columns is not None else {
-            "shop_reference", "pos_id", "till_code", "ticket_number", "ticket_series", "ticket_id",
+            "shop_reference", "till_code", "ticket_number", "ticket_series", "ticket_id",
             "department_code", "department_name", "cashier_name", "cashier_code",
             "seller_name", "seller_code", "ean", "serial_number", "input_ean",
             "original_price", "forced_price", "quantity", "total_incl_tax", "total_excl_tax",
@@ -70,7 +70,7 @@ class FakeCursor:
             if self._fail_row_index is not None and row_index == self._fail_row_index:
                 raise RuntimeError("valeur invalide pour cette ligne (simulation)")
             shop_reference = params[0]
-            ticket_number, ticket_series, ean = params[3], params[4], params[12]
+            ticket_number, ticket_series, ean = params[2], params[3], params[11]
             seen = self._rows_by_shop.setdefault(shop_reference, 0)
             dedup_set = self._rows_by_shop.setdefault(f"__keys_{shop_reference}", set())
             dedup_key = (ticket_number, ticket_series, ean, shop_reference)
@@ -84,7 +84,7 @@ class FakeCursor:
         self.executemany_calls.append((sql, params_list))
         for params in params_list:
             shop_reference = params[0]
-            ticket_number, ticket_series, ean = params[3], params[4], params[12]
+            ticket_number, ticket_series, ean = params[2], params[3], params[11]
             key = shop_reference
             seen = self._rows_by_shop.setdefault(key, 0)
             # Simule le WHERE NOT EXISTS : une 2e ligne avec la même clé ne s'ajoute pas (set de
@@ -211,7 +211,7 @@ class TestInsertRows(unittest.TestCase):
     def test_builds_idempotent_query_with_dedup_key(self):
         fake_conn = FakeConnection()
         with mock.patch.object(db_writer, "_connection", return_value=fake_conn):
-            db_writer.insert_rows("035", "pos4", make_rows(2))
+            db_writer.insert_rows("035", make_rows(2))
 
         self.assertEqual(len(fake_conn.cursor_obj.executemany_calls), 1)
         sql, params_list = fake_conn.cursor_obj.executemany_calls[0]
@@ -221,23 +221,23 @@ class TestInsertRows(unittest.TestCase):
         self.assertEqual(params_list[0][-4:], ("1000", "1", "EAN0", "035"))
 
     def test_params_tuple_has_expected_length(self):
-        """27 colonnes dans l'INSERT + 4 dans le WHERE NOT EXISTS = 31 valeurs par ligne."""
+        """26 colonnes dans l'INSERT + 4 dans le WHERE NOT EXISTS = 30 valeurs par ligne."""
         fake_conn = FakeConnection()
         with mock.patch.object(db_writer, "_connection", return_value=fake_conn):
-            db_writer.insert_rows("035", "pos4", make_rows(1))
+            db_writer.insert_rows("035", make_rows(1))
         _sql, params_list = fake_conn.cursor_obj.executemany_calls[0]
-        self.assertEqual(len(params_list[0]), 31)
+        self.assertEqual(len(params_list[0]), 30)
 
     def test_fast_executemany_enabled_when_supported(self):
         fake_conn = FakeConnection()
         with mock.patch.object(db_writer, "_connection", return_value=fake_conn):
-            db_writer.insert_rows("035", "pos4", make_rows(2))
+            db_writer.insert_rows("035", make_rows(2))
         self.assertTrue(fake_conn.cursor_obj.fast_executemany)
 
     def test_commits_once_all_rows_succeed(self):
         fake_conn = FakeConnection()
         with mock.patch.object(db_writer, "_connection", return_value=fake_conn):
-            db_writer.insert_rows("035", "pos4", make_rows(3))
+            db_writer.insert_rows("035", make_rows(3))
         self.assertTrue(fake_conn.committed)
         self.assertFalse(fake_conn.rolled_back)
         self.assertTrue(fake_conn.closed)
@@ -245,22 +245,22 @@ class TestInsertRows(unittest.TestCase):
     def test_returns_count_based_on_before_after_not_rowcount(self):
         fake_conn = FakeConnection()
         with mock.patch.object(db_writer, "_connection", return_value=fake_conn):
-            inserted = db_writer.insert_rows("035", "pos4", make_rows(3))
+            inserted = db_writer.insert_rows("035", make_rows(3))
         self.assertEqual(inserted, 3)
 
     def test_duplicate_rows_not_counted_as_inserted(self):
         fake_conn = FakeConnection()
         with mock.patch.object(db_writer, "_connection", return_value=fake_conn):
             # Même lot envoyé deux fois -> le dedup simulé par FakeCursor ne recompte pas
-            db_writer.insert_rows("035", "pos4", make_rows(3))
-            inserted_second_time = db_writer.insert_rows("035", "pos4", make_rows(3))
+            db_writer.insert_rows("035", make_rows(3))
+            inserted_second_time = db_writer.insert_rows("035", make_rows(3))
         self.assertEqual(inserted_second_time, 0)
 
     def test_rows_without_receipt_or_ean_are_never_sent_to_db(self):
         fake_conn = FakeConnection()
         rows = make_rows(2) + [{"ean": None, "receipt": {"nb": 99, "series": 1}, "label_1": "sans EAN"}]
         with mock.patch.object(db_writer, "_connection", return_value=fake_conn):
-            inserted = db_writer.insert_rows("035", "pos4", rows)
+            inserted = db_writer.insert_rows("035", rows)
         self.assertEqual(inserted, 2)
         _sql, params_list = fake_conn.cursor_obj.executemany_calls[0]
         self.assertEqual(len(params_list), 2)  # la ligne sans EAN n'est jamais envoyée au driver
@@ -277,10 +277,10 @@ class TestInsertRows(unittest.TestCase):
             "total_excl_tax": "10", "total_incl_tax": "12", "date": "2026-11-17T10:00:00",
         }]
         with mock.patch.object(db_writer, "_connection", return_value=fake_conn):
-            inserted = db_writer.insert_rows("035", "pos4", rows)
+            inserted = db_writer.insert_rows("035", rows)
         self.assertEqual(inserted, 1)
         _sql, params_list = fake_conn.cursor_obj.executemany_calls[0]
-        ticket_number, ticket_series, ticket_id = params_list[0][3], params_list[0][4], params_list[0][5]
+        ticket_number, ticket_series, ticket_id = params_list[0][2], params_list[0][3], params_list[0][4]
         self.assertEqual(ticket_number, "25628")
         self.assertEqual(ticket_series, "1")
         self.assertEqual(ticket_id, "5f297169-full-uuid")
@@ -296,22 +296,22 @@ class TestInsertRows(unittest.TestCase):
             "total_excl_tax": "10", "total_incl_tax": "12", "date": "2026-11-17T10:00:00",
         }]
         with mock.patch.object(db_writer, "_connection", return_value=fake_conn):
-            inserted = db_writer.insert_rows("035", "pos4", rows)
+            inserted = db_writer.insert_rows("035", rows)
         self.assertEqual(inserted, 1)
         _sql, params_list = fake_conn.cursor_obj.executemany_calls[0]
-        ticket_number_param, ticket_id_param, label_param = params_list[0][3], params_list[0][5], params_list[0][23]
+        ticket_number_param, ticket_id_param, label_param = params_list[0][2], params_list[0][4], params_list[0][22]
         self.assertLessEqual(len(ticket_number_param), 20)
         self.assertLessEqual(len(ticket_id_param), 50)
         self.assertLessEqual(len(label_param), 250)
         # La clé anti-doublon (ticket_number/ticket_series dans l'INSERT et dans le WHERE) doit
         # être tronquée de façon identique des deux côtés pour rester cohérente.
+        self.assertEqual(params_list[0][2], params_list[0][26])
         self.assertEqual(params_list[0][3], params_list[0][27])
-        self.assertEqual(params_list[0][4], params_list[0][28])
 
     def test_all_rows_invalid_does_not_open_connection(self):
         rows = [{"ean": None, "receipt": None}]
         with mock.patch.object(db_writer, "_connection") as mock_conn:
-            result = db_writer.insert_rows("035", "pos4", rows)
+            result = db_writer.insert_rows("035", rows)
         self.assertEqual(result, 0)
         mock_conn.assert_not_called()
 
@@ -320,7 +320,7 @@ class TestInsertRows(unittest.TestCase):
         repli ligne-par-ligne doit quand même réussir si chaque ligne est en fait valide."""
         fake_conn = FakeConnection(fail_on_executemany=True)
         with mock.patch.object(db_writer, "_connection", return_value=fake_conn):
-            inserted = db_writer.insert_rows("035", "pos4", make_rows(3))
+            inserted = db_writer.insert_rows("035", make_rows(3))
         self.assertEqual(inserted, 3)
         self.assertTrue(fake_conn.committed)
 
@@ -331,7 +331,7 @@ class TestInsertRows(unittest.TestCase):
         fake_conn = FakeConnection(fail_on_executemany=True, fail_row_index=1)
         with mock.patch.object(db_writer, "_connection", return_value=fake_conn):
             with self.assertRaises(RuntimeError) as ctx:
-                db_writer.insert_rows("035", "pos4", make_rows(3))
+                db_writer.insert_rows("035", make_rows(3))
         self.assertIn("ligne 1", str(ctx.exception))
         self.assertIn("1001", str(ctx.exception))  # ticket_number de la ligne fautive, pour diagnostic
         self.assertTrue(fake_conn.rolled_back)
@@ -339,15 +339,15 @@ class TestInsertRows(unittest.TestCase):
 
     def test_empty_rows_does_not_open_connection(self):
         with mock.patch.object(db_writer, "_connection") as mock_conn:
-            result = db_writer.insert_rows("035", "pos4", [])
+            result = db_writer.insert_rows("035", [])
         self.assertEqual(result, 0)
         mock_conn.assert_not_called()
 
     def test_table_creation_checked_once_then_cached(self):
         fake_conn = FakeConnection()
         with mock.patch.object(db_writer, "_connection", return_value=fake_conn):
-            db_writer.insert_rows("035", "pos4", make_rows(1))
-            db_writer.insert_rows("110", "pos1", make_rows(1))
+            db_writer.insert_rows("035", make_rows(1))
+            db_writer.insert_rows("110", make_rows(1))
 
         create_statements = [sql for sql, _ in fake_conn.cursor_obj.executed if "CREATE TABLE" in sql]
         self.assertEqual(len(create_statements), 1)  # vérifié une seule fois, pas à chaque appel
@@ -355,7 +355,7 @@ class TestInsertRows(unittest.TestCase):
     def test_create_table_sql_uses_if_object_id_guard(self):
         fake_conn = FakeConnection()
         with mock.patch.object(db_writer, "_connection", return_value=fake_conn):
-            db_writer.insert_rows("035", "pos4", make_rows(1))
+            db_writer.insert_rows("035", make_rows(1))
 
         sql, _ = fake_conn.cursor_obj.executed[0]
         self.assertIn("IF OBJECT_ID", sql)
@@ -367,7 +367,7 @@ class TestInsertRows(unittest.TestCase):
         "Nom de colonne non valide : 'shop_reference'" (SQL 207). Doit maintenant ajouter la
         colonne manquante plutôt que d'échouer, sans toucher aux colonnes déjà là."""
         existing = {
-            "pos_id", "till_code", "ticket_number", "ticket_series", "ticket_id",
+            "till_code", "ticket_number", "ticket_series", "ticket_id",
             "department_code", "department_name", "cashier_name", "cashier_code",
             "seller_name", "seller_code", "ean", "serial_number", "input_ean",
             "original_price", "forced_price", "quantity", "total_incl_tax", "total_excl_tax",
@@ -376,7 +376,7 @@ class TestInsertRows(unittest.TestCase):
         }  # shop_reference manque
         fake_conn = FakeConnection(existing_columns=existing)
         with mock.patch.object(db_writer, "_connection", return_value=fake_conn):
-            db_writer.insert_rows("035", "pos4", make_rows(1))
+            db_writer.insert_rows("035", make_rows(1))
 
         alter_statements = fake_conn.cursor_obj.alter_table_calls
         self.assertEqual(len(alter_statements), 1)
@@ -386,7 +386,7 @@ class TestInsertRows(unittest.TestCase):
     def test_table_with_all_columns_already_present_gets_no_alter(self):
         fake_conn = FakeConnection()  # toutes les colonnes "présentes" par défaut
         with mock.patch.object(db_writer, "_connection", return_value=fake_conn):
-            db_writer.insert_rows("035", "pos4", make_rows(1))
+            db_writer.insert_rows("035", make_rows(1))
         self.assertEqual(fake_conn.cursor_obj.alter_table_calls, [])
 
 
