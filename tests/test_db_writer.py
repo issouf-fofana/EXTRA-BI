@@ -23,19 +23,37 @@ def make_rows(n: int) -> list:
 class FakeCursor:
     """Simule une table en mémoire pour que COUNT(*) avant/après reflète vraiment les lignes
     passées à executemany — plus fidèle qu'une séquence de rowcount à deviner à l'avance."""
-    def __init__(self, fail_on_executemany=False):
+    def __init__(self, fail_on_executemany=False, existing_columns=None):
         self.executed = []  # (sql, params) pour chaque execute()
         self.executemany_calls = []  # (sql, params_list) pour chaque executemany()
+        self.alter_table_calls = []  # SQL de chaque ALTER TABLE ADD
         self.fast_executemany = False
         self._rows_by_shop = {}
         self._fail_on_executemany = fail_on_executemany
         self._pending_fetchone = None
+        self._pending_fetchall = None
+        # Colonnes "déjà présentes" simulées pour INFORMATION_SCHEMA.COLUMNS — par défaut,
+        # toutes les colonnes attendues sont là (table neuve/complète), un test peut en
+        # retirer pour simuler une table préexistante avec un schéma incomplet.
+        self._existing_columns = existing_columns if existing_columns is not None else {
+            "shop_reference", "pos_id", "receipt", "ean", "label_1",
+            "quantity", "total_excl_tax", "total_incl_tax", "sale_date",
+        }
 
     def execute(self, sql, params=None):
         self.executed.append((sql, params))
         if "SELECT COUNT" in sql:
             shop_reference = params[0]
             self._pending_fetchone = (self._rows_by_shop.get(shop_reference, 0),)
+        elif "INFORMATION_SCHEMA.COLUMNS" in sql:
+            self._pending_fetchall = [(name,) for name in self._existing_columns]
+        elif sql.strip().startswith("ALTER TABLE"):
+            self.alter_table_calls.append(sql)
+            # extrait le nom de colonne entre crochets pour que les tests suivants la voient
+            # comme "déjà présente" si _ensure_table_exists est appelé une 2e fois
+            start = sql.index("[") + 1
+            end = sql.index("]", start)
+            self._existing_columns.add(sql[start:end])
 
     def executemany(self, sql, params_list):
         if self._fail_on_executemany:
@@ -56,10 +74,13 @@ class FakeCursor:
     def fetchone(self):
         return self._pending_fetchone
 
+    def fetchall(self):
+        return self._pending_fetchall
+
 
 class FakeConnection:
-    def __init__(self, fail_on_executemany=False, fail_on_cursor=False):
-        self.cursor_obj = FakeCursor(fail_on_executemany=fail_on_executemany)
+    def __init__(self, fail_on_executemany=False, fail_on_cursor=False, existing_columns=None):
+        self.cursor_obj = FakeCursor(fail_on_executemany=fail_on_executemany, existing_columns=existing_columns)
         self.committed = False
         self.rolled_back = False
         self.closed = False
@@ -228,6 +249,28 @@ class TestInsertRows(unittest.TestCase):
         sql, _ = fake_conn.cursor_obj.executed[0]
         self.assertIn("IF OBJECT_ID", sql)
         self.assertIn("UNIQUE (receipt, ean, shop_reference)", sql)
+
+    def test_preexisting_table_missing_shop_reference_gets_column_added(self):
+        """Cas réel rencontré le 2026-11-19 : ventes_asten_2026 existait déjà sur le serveur,
+        créée par un autre moyen, sans la colonne shop_reference. insert_rows() échouait avec
+        "Nom de colonne non valide : 'shop_reference'" (SQL 207). Doit maintenant ajouter la
+        colonne manquante plutôt que d'échouer, sans toucher aux colonnes déjà là."""
+        existing = {"pos_id", "receipt", "ean", "label_1", "quantity",
+                    "total_excl_tax", "total_incl_tax", "sale_date"}  # shop_reference manque
+        fake_conn = FakeConnection(existing_columns=existing)
+        with mock.patch.object(db_writer, "_connection", return_value=fake_conn):
+            db_writer.insert_rows("035", "pos4", make_rows(1))
+
+        alter_statements = fake_conn.cursor_obj.alter_table_calls
+        self.assertEqual(len(alter_statements), 1)
+        self.assertIn("shop_reference", alter_statements[0])
+        self.assertIn("NULL", alter_statements[0])  # jamais NOT NULL sur un ALTER ADD
+
+    def test_table_with_all_columns_already_present_gets_no_alter(self):
+        fake_conn = FakeConnection()  # toutes les colonnes "présentes" par défaut
+        with mock.patch.object(db_writer, "_connection", return_value=fake_conn):
+            db_writer.insert_rows("035", "pos4", make_rows(1))
+        self.assertEqual(fake_conn.cursor_obj.alter_table_calls, [])
 
 
 if __name__ == "__main__":

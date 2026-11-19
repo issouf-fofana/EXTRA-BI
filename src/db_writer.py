@@ -114,12 +114,55 @@ BEGIN
 END;
 """
 
+# Colonnes attendues par insert_rows()/les requêtes de ce module, avec le type à utiliser pour
+# un ALTER TABLE ADD si la table existait déjà (créée par un autre moyen, avec un schéma
+# incomplet — cas réel rencontré le 2026-11-19 : table ventes_asten_2026 préexistante sans
+# shop_reference). Toujours NULL ici, même pour les colonnes NOT NULL du CREATE TABLE neuf :
+# SQL Server refuse d'ajouter une colonne NOT NULL sans DEFAULT sur une table qui a déjà des
+# lignes, et on ne veut jamais faire échouer un ajout de colonne à cause de ça — mieux vaut une
+# colonne NULL ajoutée avec succès qu'un ALTER TABLE qui plante.
+_EXPECTED_COLUMNS = {
+    "shop_reference": "NVARCHAR(20) NULL",
+    "pos_id": "NVARCHAR(20) NULL",
+    "receipt": "NVARCHAR(50) NULL",
+    "ean": "NVARCHAR(50) NULL",
+    "label_1": "NVARCHAR(255) NULL",
+    "quantity": "DECIMAL(18,3) NULL",
+    "total_excl_tax": "DECIMAL(18,2) NULL",
+    "total_incl_tax": "DECIMAL(18,2) NULL",
+    "sale_date": "DATETIME2 NULL",
+}
+
+_EXISTING_COLUMNS_SQL = "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = ?;"
+
+
+def _add_missing_columns(conn, table_unquoted: str) -> None:
+    """Table déjà existante (créée par un autre moyen) : ajoute les colonnes manquantes au lieu
+    de supposer que le schéma est déjà complet — sans jamais toucher aux colonnes/lignes déjà
+    présentes. N'ajoute PAS la contrainte UNIQUE anti-doublon sur une table préexistante (elle
+    pourrait déjà contenir des doublons selon (receipt, ean, shop_reference), ce qui ferait
+    échouer l'ajout de la contrainte) — l'anti-doublon reste assuré par le WHERE NOT EXISTS côté
+    application dans ce cas, moins robuste que la contrainte serveur mais ne bloque jamais le
+    démarrage."""
+    cursor = conn.cursor()
+    cursor.execute(_EXISTING_COLUMNS_SQL, (table_unquoted,))
+    existing = {row[0] for row in cursor.fetchall()}
+    missing = {name: decl for name, decl in _EXPECTED_COLUMNS.items() if name not in existing}
+    if not missing:
+        return
+    table = _table_name()
+    for name, decl in missing.items():
+        cursor.execute(f"ALTER TABLE {table} ADD [{name}] {decl};")
+    conn.commit()
+
 
 def _ensure_table_exists(conn) -> None:
     """Crée la table cible si elle n'existe pas déjà (même schéma que le DDL documenté dans le
     README) — pour que `run.py sync` fonctionne dès DB_ENABLED=true sans étape manuelle
-    préalable sur le serveur SQL. Ne fait rien si la table existe déjà (IF OBJECT_ID). Vérifié
-    une seule fois par lancement de run.py (cf. _table_ensured), pas à chaque tranche."""
+    préalable sur le serveur SQL. Si la table existe déjà (créée par un autre moyen, avec un
+    schéma potentiellement incomplet), ajoute les colonnes manquantes plutôt que de la recréer —
+    ne supprime et ne modifie jamais de données existantes. Vérifié une seule fois par lancement
+    de run.py (cf. _table_ensured), pas à chaque tranche."""
     global _table_ensured
     if _table_ensured:
         return
@@ -128,6 +171,7 @@ def _ensure_table_exists(conn) -> None:
     cursor = conn.cursor()
     cursor.execute(sql)
     conn.commit()
+    _add_missing_columns(conn, table_unquoted)
     _table_ensured = True
 
 
