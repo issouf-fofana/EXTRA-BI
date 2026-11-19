@@ -205,6 +205,25 @@ class TestInsertRows(unittest.TestCase):
         _sql, params_list = fake_conn.cursor_obj.executemany_calls[0]
         self.assertEqual(len(params_list), 2)  # la ligne sans EAN n'est jamais envoyée au driver
 
+    def test_nested_dict_field_is_serialized_not_sent_raw(self):
+        """Rencontré en conditions réelles le 2026-11-19 (magasin 110, PROBIDEVETL02) : pyodbc
+        levait "Unknown object type dict during describe" — un champ RPOS attendu "simple" peut
+        arriver imbriqué (dict), comme observé sur d'autres endpoints RPOS (ex: supplier ->
+        {"name": ...} dans le script SSIS ASTEN). Doit être sérialisé en JSON, jamais planter."""
+        fake_conn = FakeConnection()
+        rows = [{
+            "ean": "EAN1", "receipt": {"id": "r1", "number": "T001"},  # receipt imbriqué
+            "label_1": "Article", "quantity": "1",
+            "total_excl_tax": "10", "total_incl_tax": "12", "date": "2026-11-17T10:00:00",
+        }]
+        with mock.patch.object(db_writer, "_connection", return_value=fake_conn):
+            inserted = db_writer.insert_rows("035", "pos4", rows)
+        self.assertEqual(inserted, 1)
+        _sql, params_list = fake_conn.cursor_obj.executemany_calls[0]
+        receipt_param = params_list[0][2]
+        self.assertIsInstance(receipt_param, str)  # jamais un dict brut envoyé à pyodbc
+        self.assertIn("T001", receipt_param)
+
     def test_all_rows_invalid_does_not_open_connection(self):
         rows = [{"ean": None, "receipt": None}]
         with mock.patch.object(db_writer, "_connection") as mock_conn:

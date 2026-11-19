@@ -13,6 +13,7 @@ fonctions) : à la différence de sync_state.py/shop_id_cache.py (config lue une
 ici on reste volontairement insensible à l'ordre d'import par rapport à load_dotenv() de
 l'appelant — même précaution que le bug déjà rencontré une fois avec OUTPUT_DIR dans run.py.
 """
+import json
 import os
 
 from dotenv import load_dotenv
@@ -92,6 +93,18 @@ def _format_sale_date(raw):
     # RPOS renvoie "2026-11-17T10:23:00" — déjà un format que SQL Server/pyodbc accepte tel quel
     # en paramètre pour une colonne DATETIME2, pas besoin de reformater davantage.
     return raw
+
+
+def _scalar(value):
+    """Convertit une valeur RPOS en quelque chose que pyodbc sait envoyer comme paramètre SQL.
+    RPOS imbrique parfois un champ attendu "simple" dans un objet (vu dans d'autres endpoints de
+    l'API, ex: supplier -> {"name": ...}) — pyodbc lève "Unknown object type dict during
+    describe" sur un dict/list brut (rencontré en conditions réelles le 2026-11-19, magasin 110).
+    Un dict/list est sérialisé en JSON compact plutôt que de faire planter toute la tranche ;
+    toute autre valeur (str/int/float/None) passe telle quelle."""
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, ensure_ascii=False)
+    return value
 
 
 _CREATE_TABLE_SQL_TEMPLATE = """
@@ -225,12 +238,16 @@ def insert_rows(shop_reference: str, pos_id: str, rows: list) -> int:
 
         params_list = []
         for row in valid_rows:
-            receipt = row.get("receipt")
-            ean = row.get("ean")
+            # _scalar() : receipt/ean ne servent aussi de clé anti-doublon que sous forme
+            # scalaire — s'ils arrivent imbriqués (dict/list) côté RPOS, on les sérialise AVANT
+            # de les dupliquer dans la clause WHERE, pour que la valeur insérée et la valeur
+            # comparée dans WHERE NOT EXISTS soient identiques.
+            receipt = _scalar(row.get("receipt"))
+            ean = _scalar(row.get("ean"))
             params_list.append((
-                shop_reference, pos_id, receipt, ean, row.get("label_1"),
-                row.get("quantity"), row.get("total_excl_tax"), row.get("total_incl_tax"),
-                _format_sale_date(row.get("date")),
+                shop_reference, pos_id, receipt, ean, _scalar(row.get("label_1")),
+                _scalar(row.get("quantity")), _scalar(row.get("total_excl_tax")),
+                _scalar(row.get("total_incl_tax")), _format_sale_date(row.get("date")),
                 receipt, ean, shop_reference,
             ))
         cursor.executemany(sql, params_list)
