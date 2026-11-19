@@ -17,6 +17,14 @@ PAGE_SIZE = 250
 TIMEOUT_S = 20
 MAX_RETRIES = 3
 
+# Délai entre tentatives (secondes), multiplié par le numéro de tentative : 2s puis 4s avant la
+# 2e/3e tentative. Augmenté depuis 0.5s/1s (rencontré en conditions réelles le 2026-11-19 :
+# magasins 110 et 417, RPOS 502 sur les 3 tentatives HTTP consécutives malgré un retry existant —
+# relancé manuellement quelques minutes plus tard, succès immédiat, donc un pic de charge RPOS
+# trop court pour le délai d'origine. Les 3 tentatives de chunked_sync.py (au niveau tranche,
+# au-dessus de ce retry HTTP) donnent une marge supplémentaire au-delà de ce module.
+RETRY_BACKOFF_S = 2.0
+
 TRANSIENT_STATUS_CODES = {502, 503, 504}
 
 
@@ -39,7 +47,7 @@ def _rpos_get(shop: dict, path: str, params: dict) -> dict:
         except (requests.exceptions.ConnectionError, requests.exceptions.Timeout, RposError) as err:
             last_err = err
             if attempt < MAX_RETRIES:
-                time.sleep(0.5 * attempt)
+                time.sleep(RETRY_BACKOFF_S * attempt)
                 continue
             raise
     raise last_err
