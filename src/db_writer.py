@@ -15,6 +15,7 @@ l'appelant — même précaution que le bug déjà rencontré une fois avec OUTP
 """
 import json
 import os
+from decimal import Decimal, InvalidOperation
 
 from dotenv import load_dotenv
 
@@ -113,6 +114,31 @@ def _scalar(value, max_len=None):
     if max_len is not None and isinstance(value, str) and len(value) > max_len:
         value = value[:max_len]
     return value
+
+
+def _numeric(value):
+    """Convertit une valeur RPOS en Decimal pour une colonne DECIMAL, ou None si impossible.
+    Rencontré en conditions réelles le 2026-11-19 (magasin 110, PROBIDEVETL02) : "Valeur de
+    caractère non valide pour la spécification de la casse" (SQL 22018) — une valeur passée telle
+    quelle (chaîne vide, virgule décimale au lieu d'un point, ou autre format RPOS inattendu)
+    pour quantity/total_excl_tax/total_incl_tax ne convertit pas proprement vers DECIMAL côté
+    SQL Server. None (-> NULL en base, la colonne est NULL-able) plutôt que de laisser passer une
+    valeur qui fait planter toute la tranche — le CSV garde toujours la valeur brute d'origine."""
+    if value is None:
+        return None
+    if isinstance(value, Decimal):
+        return value
+    if isinstance(value, (int, float)):
+        return Decimal(str(value))
+    if isinstance(value, str):
+        raw = value.strip().replace(",", ".")  # RPOS peut renvoyer une virgule décimale (fr)
+        if not raw:
+            return None
+        try:
+            return Decimal(raw)
+        except InvalidOperation:
+            return None
+    return None
 
 
 _CREATE_TABLE_SQL_TEMPLATE = """
@@ -265,8 +291,8 @@ def insert_rows(shop_reference: str, pos_id: str, rows: list) -> int:
             ean = _scalar(row.get("ean"), max_len=EAN_MAX_LEN)
             params_list.append((
                 shop_reference, pos_id, receipt, ean, _scalar(row.get("label_1"), max_len=LABEL_MAX_LEN),
-                _scalar(row.get("quantity")), _scalar(row.get("total_excl_tax")),
-                _scalar(row.get("total_incl_tax")), _format_sale_date(row.get("date")),
+                _numeric(row.get("quantity")), _numeric(row.get("total_excl_tax")),
+                _numeric(row.get("total_incl_tax")), _format_sale_date(row.get("date")),
                 receipt, ean, shop_reference,
             ))
         cursor.executemany(sql, params_list)

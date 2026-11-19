@@ -5,6 +5,7 @@ jamais de vraie base SQL Server touchée, connexion factice injectée via mock.
 import os
 import sys
 import unittest
+from decimal import Decimal
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
@@ -147,6 +148,31 @@ class TestSplitValidRows(unittest.TestCase):
         self.assertEqual(len(valid), 2)
         self.assertEqual(skipped, 2)
         self.assertEqual([r["receipt"] for r in valid], ["T1", "T4"])
+
+
+class TestNumeric(unittest.TestCase):
+    """Rencontré en conditions réelles le 2026-11-19 (magasin 110, PROBIDEVETL02) : SQL 22018
+    "Valeur de caractère non valide pour la spécification de la casse" — une valeur RPOS pour
+    quantity/total_excl_tax/total_incl_tax ne convertissait pas proprement vers DECIMAL."""
+    def test_none_stays_none(self):
+        self.assertIsNone(db_writer._numeric(None))
+
+    def test_plain_decimal_string(self):
+        self.assertEqual(db_writer._numeric("12.50"), Decimal("12.50"))
+
+    def test_french_comma_decimal_is_normalized(self):
+        self.assertEqual(db_writer._numeric("12,50"), Decimal("12.50"))
+
+    def test_empty_string_becomes_none(self):
+        self.assertIsNone(db_writer._numeric(""))
+        self.assertIsNone(db_writer._numeric("   "))
+
+    def test_garbage_string_becomes_none_not_raises(self):
+        self.assertIsNone(db_writer._numeric("non-numérique"))
+
+    def test_int_and_float_pass_through_as_decimal(self):
+        self.assertEqual(db_writer._numeric(5), Decimal("5"))
+        self.assertEqual(db_writer._numeric(2.5), Decimal("2.5"))
 
 
 class TestInsertRows(unittest.TestCase):
