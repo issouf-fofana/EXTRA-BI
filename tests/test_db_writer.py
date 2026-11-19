@@ -24,13 +24,15 @@ def make_rows(n: int) -> list:
 class FakeCursor:
     """Simule une table en mémoire pour que COUNT(*) avant/après reflète vraiment les lignes
     passées à executemany — plus fidèle qu'une séquence de rowcount à deviner à l'avance."""
-    def __init__(self, fail_on_executemany=False, existing_columns=None):
+    def __init__(self, fail_on_executemany=False, existing_columns=None, fail_row_index=None):
         self.executed = []  # (sql, params) pour chaque execute()
         self.executemany_calls = []  # (sql, params_list) pour chaque executemany()
         self.alter_table_calls = []  # SQL de chaque ALTER TABLE ADD
         self.fast_executemany = False
         self._rows_by_shop = {}
         self._fail_on_executemany = fail_on_executemany
+        self._fail_row_index = fail_row_index  # index (dans valid_rows) où execute() échoue aussi
+        self._insert_execute_count = 0
         self._pending_fetchone = None
         self._pending_fetchall = None
         # Colonnes "déjà présentes" simulées pour INFORMATION_SCHEMA.COLUMNS — par défaut,
@@ -55,6 +57,20 @@ class FakeCursor:
             start = sql.index("[") + 1
             end = sql.index("]", start)
             self._existing_columns.add(sql[start:end])
+        elif "WHERE NOT EXISTS" in sql:
+            # execute() sur l'INSERT (repli ligne-par-ligne après échec d'executemany) : simule
+            # la même logique de dédup qu'executemany, avec un échec ciblé optionnel.
+            row_index = self._insert_execute_count
+            self._insert_execute_count += 1
+            if self._fail_row_index is not None and row_index == self._fail_row_index:
+                raise RuntimeError("valeur invalide pour cette ligne (simulation)")
+            shop_reference, _pos_id, receipt, ean = params[0], params[1], params[2], params[3]
+            seen = self._rows_by_shop.setdefault(shop_reference, 0)
+            dedup_set = self._rows_by_shop.setdefault(f"__keys_{shop_reference}", set())
+            dedup_key = (receipt, ean, shop_reference)
+            if dedup_key not in dedup_set:
+                dedup_set.add(dedup_key)
+                self._rows_by_shop[shop_reference] = seen + 1
 
     def executemany(self, sql, params_list):
         if self._fail_on_executemany:
@@ -80,8 +96,11 @@ class FakeCursor:
 
 
 class FakeConnection:
-    def __init__(self, fail_on_executemany=False, fail_on_cursor=False, existing_columns=None):
-        self.cursor_obj = FakeCursor(fail_on_executemany=fail_on_executemany, existing_columns=existing_columns)
+    def __init__(self, fail_on_executemany=False, fail_on_cursor=False, existing_columns=None, fail_row_index=None):
+        self.cursor_obj = FakeCursor(
+            fail_on_executemany=fail_on_executemany, existing_columns=existing_columns,
+            fail_row_index=fail_row_index,
+        )
         self.committed = False
         self.rolled_back = False
         self.closed = False
@@ -280,18 +299,26 @@ class TestInsertRows(unittest.TestCase):
         self.assertEqual(result, 0)
         mock_conn.assert_not_called()
 
-    def test_exception_rolls_back_and_propagates(self):
-        # commit() est appelé une 1ère fois par _ensure_table_exists (CREATE TABLE, étape
-        # séparée et idempotente) avant que l'échec d'executemany déclenche le rollback de
-        # l'insertion elle-même — donc committed=True ici ne signifie pas que les LIGNES ont
-        # été commitées, seulement la vérification de table. C'est le rollback qui compte :
-        # aucune ligne de vente n'est jamais commitée après un executemany en échec.
+    def test_executemany_failure_falls_back_to_row_by_row(self):
+        """executemany peut échouer pour une raison générique/transitoire côté driver — le
+        repli ligne-par-ligne doit quand même réussir si chaque ligne est en fait valide."""
         fake_conn = FakeConnection(fail_on_executemany=True)
         with mock.patch.object(db_writer, "_connection", return_value=fake_conn):
-            with self.assertRaises(RuntimeError):
-                db_writer.insert_rows("035", "pos4", make_rows(1))
+            inserted = db_writer.insert_rows("035", "pos4", make_rows(3))
+        self.assertEqual(inserted, 3)
+        self.assertTrue(fake_conn.committed)
+
+    def test_row_by_row_fallback_identifies_the_bad_row(self):
+        """Rencontré en conditions réelles le 2026-11-19 (magasin 110, PROBIDEVETL02) : SQL
+        22018 sans indication de quelle ligne/quel champ en cause. Le repli ligne-par-ligne
+        doit maintenant nommer la ligne fautive et ses valeurs dans le message d'erreur."""
+        fake_conn = FakeConnection(fail_on_executemany=True, fail_row_index=1)
+        with mock.patch.object(db_writer, "_connection", return_value=fake_conn):
+            with self.assertRaises(RuntimeError) as ctx:
+                db_writer.insert_rows("035", "pos4", make_rows(3))
+        self.assertIn("ligne 1", str(ctx.exception))
+        self.assertIn("TICKET1", str(ctx.exception))  # receipt de la ligne fautive, pour diagnostic
         self.assertTrue(fake_conn.rolled_back)
-        self.assertTrue(fake_conn.closed)
         self.assertEqual(fake_conn.cursor_obj.executemany_calls, [])  # rien n'a été inséré
 
     def test_empty_rows_does_not_open_connection(self):

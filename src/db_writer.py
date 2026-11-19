@@ -91,9 +91,19 @@ _COUNT_SQL_TEMPLATE = "SELECT COUNT(*) FROM {table} WHERE shop_reference = ?;"
 
 
 def _format_sale_date(raw):
-    # RPOS renvoie "2026-11-17T10:23:00" — déjà un format que SQL Server/pyodbc accepte tel quel
-    # en paramètre pour une colonne DATETIME2, pas besoin de reformater davantage.
-    return raw
+    """RPOS renvoie en principe "2026-11-17T10:23:00", un format que SQL Server/pyodbc accepte
+    tel quel en paramètre pour une colonne DATETIME2. Mais une valeur vide, imbriquée (dict) ou
+    autrement malformée ferait échouer l'insertion (SQL 22018, "valeur de caractère non valide
+    pour la spécification de la casse" — observé en conditions réelles le 2026-11-19, magasin
+    110, cause exacte non confirmée). Comme pour _numeric(), on renvoie None (NULL en base,
+    colonne nullable) plutôt que de laisser passer une valeur qui ferait planter toute la
+    tranche. Le CSV garde toujours la valeur brute d'origine, telle que RPOS l'a renvoyée."""
+    if raw is None:
+        return None
+    if isinstance(raw, (dict, list)):
+        return None
+    raw = str(raw).strip()
+    return raw if raw else None
 
 
 def _scalar(value, max_len=None):
@@ -295,7 +305,26 @@ def insert_rows(shop_reference: str, pos_id: str, rows: list) -> int:
                 _numeric(row.get("total_incl_tax")), _format_sale_date(row.get("date")),
                 receipt, ean, shop_reference,
             ))
-        cursor.executemany(sql, params_list)
+        try:
+            cursor.executemany(sql, params_list)
+        except Exception as batch_err:
+            # executemany ne dit jamais QUELLE ligne a échoué — rejoue une par une pour
+            # identifier précisément la ligne et la valeur fautives (diagnostic demandé le
+            # 2026-11-19 après plusieurs itérations à deviner le champ en cause sur le magasin
+            # 110). Nécessite un rollback + nouvelle transaction : le batch a pu laisser la
+            # connexion dans un état d'erreur selon le driver.
+            conn.rollback()
+            cursor = conn.cursor()
+            for i, params in enumerate(params_list):
+                try:
+                    cursor.execute(sql, params)
+                except Exception as row_err:
+                    conn.rollback()
+                    raise RuntimeError(
+                        f"Insertion DB échouée sur la ligne {i} (receipt={params[2]!r}, "
+                        f"ean={params[3]!r}, quantity={params[5]!r}, total_excl_tax={params[6]!r}, "
+                        f"total_incl_tax={params[7]!r}, date={params[8]!r}) : {row_err}"
+                    ) from batch_err
 
         cursor.execute(count_sql, (shop_reference,))
         count_after = cursor.fetchone()[0]
