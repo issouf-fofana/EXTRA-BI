@@ -44,6 +44,14 @@ import mailer
 # retombe sur OUTPUT_DIR (comportement historique, les deux types de CSV cohabitent).
 OUTPUT_DIR = os.environ.get("STOCK_OUTPUT_DIR") or os.environ.get("OUTPUT_DIR", os.path.join(BASE_DIR, "data", "output"))
 OVERLAP_MINUTES = 30  # même marge de sécurité que run.py, pour ne jamais perdre de mouvement à la frontière de fenêtre
+
+# Même marge que run.py (voir ce fichier pour le détail) : évite d'interroger RPOS jusqu'à
+# l'instant présent exact, où RPOS peut encore être en train d'indexer les tout derniers
+# mouvements sur un magasin à fort volume — la réconciliation échouerait sinon de façon
+# instable (le "count" annoncé changeant entre deux tentatives sur la même fenêtre de dates).
+# Rattrapé sans perte au passage suivant grâce à OVERLAP_MINUTES.
+NOW_SAFETY_MARGIN_MINUTES = 2
+
 MAX_SHOP_ATTEMPTS = chunked_sync.MAX_SHOP_ATTEMPTS
 CHUNK_DAYS = 1  # même principe que run.py : découpage pour robustesse/reprise sur gros volume
 
@@ -108,6 +116,7 @@ def sync_shop(shop: dict, forced_date: date = None, forced_range: tuple = None) 
     (overlap, premier lancement = hier complet + aujourd'hui, --date/--from/--to n'avancent
     jamais last_synced_until)."""
     now = datetime.now(timezone.utc)
+    safe_now = now - timedelta(minutes=NOW_SAFETY_MARGIN_MINUTES)
 
     if forced_date is not None:
         date_start, date_end = chunked_sync.day_bounds(forced_date)
@@ -122,11 +131,11 @@ def sync_shop(shop: dict, forced_date: date = None, forced_range: tuple = None) 
     last = sync_state.get_last_synced_until(shop["shop_reference"])
     if last:
         date_start = last - timedelta(minutes=OVERLAP_MINUTES)
-        date_end = now
+        date_end = safe_now
     else:
         yesterday_start, _ = chunked_sync.day_bounds((now - timedelta(days=1)).date())
         date_start = yesterday_start
-        date_end = now
+        date_end = safe_now
 
     print(f"[{shop['shop_reference']}] synchro stock {date_start.isoformat()} -> {date_end.isoformat()}")
     return _sync_or_backfill(shop, date_start, date_end, "synchro", advance_state=True)
