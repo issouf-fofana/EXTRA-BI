@@ -217,15 +217,21 @@ après que RPOS a confirmé le nombre de lignes (réconciliation) et avant que l
 tranche soit validé comme fichier final — un échec d'insertion empêche la promotion du CSV et
 fait retenter toute la tranche (RPOS + CSV + DB), exactement comme un échec RPOS aujourd'hui.
 
-**Anti-doublon** : une ligne `(receipt, ean, shop_reference)` déjà présente en base n'est jamais
-réinsérée (`INSERT ... WHERE NOT EXISTS`, avec une contrainte `UNIQUE` côté SQL Server en filet
-de sécurité) — relancer la même synchro plusieurs fois n'ajoute jamais de doublon.
+**Anti-doublon** : une ligne `(ticket_number, ticket_series, ean, shop_reference)` déjà présente
+en base n'est jamais réinsérée (`INSERT ... WHERE NOT EXISTS`, avec une contrainte `UNIQUE` côté
+SQL Server en filet de sécurité) — relancer la même synchro plusieurs fois n'ajoute jamais de
+doublon.
+
+**Ticket de caisse** : RPOS renvoie le champ `receipt` comme un objet imbriqué
+(`{"nb": ..., "series": ..., "id": ...}`), jamais un numéro simple. Il est éclaté en 3 colonnes
+exploitables : `ticket_number` (n° ticket, `nb`), `ticket_series` (série ticket, `series`) et
+`ticket_id` (UUID interne RPOS, `id`, traçabilité uniquement, hors clé anti-doublon).
 
 **Lignes sans receipt ou sans EAN** (remises, frais, lignes RPOS sans article associé, ...) :
-exclues de l'insertion DB — `receipt`/`ean` sont `NOT NULL` et font partie de la clé
-anti-doublon, une ligne sans l'un des deux n'a pas d'identité fiable en base. Ces lignes restent
-dans le CSV comme avant, seule l'insertion DB les ignore (pas d'erreur, pas de blocage de la
-tranche).
+exclues de l'insertion DB — `ean` est `NOT NULL` et fait partie de la clé anti-doublon avec
+`ticket_number`/`ticket_series`, une ligne sans l'un de ces éléments n'a pas d'identité fiable en
+base. Ces lignes restent dans le CSV comme avant, seule l'insertion DB les ignore (pas d'erreur,
+pas de blocage de la tranche).
 
 **Validation de la connexion au démarrage** : avant de traiter le premier magasin, `run.py`
 teste une vraie connexion SQL Server si `DB_ENABLED="true"` — un problème de configuration
@@ -248,7 +254,9 @@ CREATE TABLE ventes_asten_2026 (
     id              BIGINT IDENTITY(1,1) PRIMARY KEY,
     shop_reference  NVARCHAR(20)    NOT NULL,
     pos_id          NVARCHAR(20)    NULL,
-    receipt         NVARCHAR(50)    NOT NULL,
+    ticket_number   NVARCHAR(20)    NULL,
+    ticket_series   NVARCHAR(10)    NULL,
+    ticket_id       NVARCHAR(50)    NULL,
     ean             NVARCHAR(50)    NOT NULL,
     label_1         NVARCHAR(255)   NULL,
     quantity        DECIMAL(18,3)   NULL,
@@ -256,7 +264,7 @@ CREATE TABLE ventes_asten_2026 (
     total_incl_tax  DECIMAL(18,2)   NULL,
     sale_date       DATETIME2       NULL,
     inserted_at     DATETIME2       NOT NULL DEFAULT SYSUTCDATETIME(),
-    CONSTRAINT UQ_ventes_asten_2026_dedup UNIQUE (receipt, ean, shop_reference)
+    CONSTRAINT UQ_ventes_asten_2026_dedup UNIQUE (ticket_number, ticket_series, ean, shop_reference)
 );
 ```
 

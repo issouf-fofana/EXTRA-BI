@@ -79,11 +79,11 @@ def _table_name() -> str:
 # CSV équivalente (observé en conditions réelles : magasins à 800-1200+ lignes/tranche). pyodbc
 # regroupe executemany en un seul batch côté driver quand fast_executemany est activé.
 _INSERT_SQL_TEMPLATE = """
-INSERT INTO {table} (shop_reference, pos_id, receipt, ean, label_1, quantity, total_excl_tax, total_incl_tax, sale_date)
-SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
+INSERT INTO {table} (shop_reference, pos_id, ticket_number, ticket_series, ticket_id, ean, label_1, quantity, total_excl_tax, total_incl_tax, sale_date)
+SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 WHERE NOT EXISTS (
     SELECT 1 FROM {table}
-    WHERE receipt = ? AND ean = ? AND shop_reference = ?
+    WHERE ticket_number = ? AND ticket_series = ? AND ean = ? AND shop_reference = ?
 );
 """
 
@@ -104,6 +104,31 @@ def _format_sale_date(raw):
         return None
     raw = str(raw).strip()
     return raw if raw else None
+
+
+def _split_receipt(raw):
+    """RPOS renvoie "receipt" comme un objet imbriqué {"nb": 25628, "series": 1,
+    "id": "5f297169-..."} (confirmé en conditions réelles le 2026-11-19, magasin 417) — jamais
+    un numéro de ticket simple. "nb" + "series" sont les champs lisibles/métier (numéro de
+    ticket affiché en caisse, cf. export de référence fourni par l'utilisateur : "n° ticket" +
+    "série ticket"), "id" est l'UUID interne RPOS, gardé séparément pour traçabilité.
+
+    Retourne (ticket_number, ticket_series, ticket_id) — tous des chaînes ou None. Si "receipt"
+    n'est pas un dict (donnée RPOS inattendue, format différent), ticket_number récupère la
+    valeur telle quelle et les deux autres restent None, pour ne jamais perdre l'information
+    plutôt que de planter."""
+    if raw is None:
+        return None, None, None
+    if isinstance(raw, dict):
+        nb = raw.get("nb")
+        series = raw.get("series")
+        rpos_id = raw.get("id")
+        ticket_number = str(nb) if nb is not None else None
+        ticket_series = str(series) if series is not None else None
+        ticket_id = str(rpos_id) if rpos_id is not None else None
+        return ticket_number, ticket_series, ticket_id
+    text = str(raw).strip()
+    return (text if text else None), None, None
 
 
 def _scalar(value, max_len=None):
@@ -158,7 +183,9 @@ BEGIN
         id              BIGINT IDENTITY(1,1) PRIMARY KEY,
         shop_reference  NVARCHAR(20)    NOT NULL,
         pos_id          NVARCHAR(20)    NULL,
-        receipt         NVARCHAR(50)    NOT NULL,
+        ticket_number   NVARCHAR(20)    NULL,
+        ticket_series   NVARCHAR(10)    NULL,
+        ticket_id       NVARCHAR(50)    NULL,
         ean             NVARCHAR(50)    NOT NULL,
         label_1         NVARCHAR(255)   NULL,
         quantity        DECIMAL(18,3)   NULL,
@@ -166,7 +193,7 @@ BEGIN
         total_incl_tax  DECIMAL(18,2)   NULL,
         sale_date       DATETIME2       NULL,
         inserted_at     DATETIME2       NOT NULL DEFAULT SYSUTCDATETIME(),
-        CONSTRAINT UQ_{table_unquoted}_dedup UNIQUE (receipt, ean, shop_reference)
+        CONSTRAINT UQ_{table_unquoted}_dedup UNIQUE (ticket_number, ticket_series, ean, shop_reference)
     );
 END;
 """
@@ -181,7 +208,9 @@ END;
 _EXPECTED_COLUMNS = {
     "shop_reference": "NVARCHAR(20) NULL",
     "pos_id": "NVARCHAR(20) NULL",
-    "receipt": "NVARCHAR(50) NULL",
+    "ticket_number": "NVARCHAR(20) NULL",
+    "ticket_series": "NVARCHAR(10) NULL",
+    "ticket_id": "NVARCHAR(50) NULL",
     "ean": "NVARCHAR(50) NULL",
     "label_1": "NVARCHAR(255) NULL",
     "quantity": "DECIMAL(18,3) NULL",
@@ -285,25 +314,29 @@ def insert_rows(shop_reference: str, pos_id: str, rows: list) -> int:
         # fois le 2026-11-19 : colonne manquante, puis colonne plus étroite que prévu, "buffer
         # 100" alors que le schéma documente 50) ; mieux vaut une marge de sécurité que
         # recalibrer à chaque nouvelle surprise de schéma.
-        RECEIPT_MAX_LEN = 50
+        TICKET_NUMBER_MAX_LEN = 20
+        TICKET_SERIES_MAX_LEN = 10
+        TICKET_ID_MAX_LEN = 50
         EAN_MAX_LEN = 50
         LABEL_MAX_LEN = 250
 
         params_list = []
         for row in valid_rows:
-            # _scalar() : receipt/ean ne servent aussi de clé anti-doublon que sous forme
-            # scalaire — s'ils arrivent imbriqués (dict/list) côté RPOS, on les sérialise AVANT
-            # de les dupliquer dans la clause WHERE, pour que la valeur insérée et la valeur
-            # comparée dans WHERE NOT EXISTS soient identiques. Troncature incluse : une clé
-            # anti-doublon tronquée reste cohérente avec elle-même (même troncature des deux
-            # côtés), même si elle devient théoriquement moins précise sur des valeurs énormes.
-            receipt = _scalar(row.get("receipt"), max_len=RECEIPT_MAX_LEN)
+            # receipt est éclaté en 3 colonnes exploitables (ticket_number/ticket_series/
+            # ticket_id) plutôt que sérialisé tel quel en JSON — cf. _split_receipt(). La clé
+            # anti-doublon (ticket_number, ticket_series, ean, shop_reference) doit être
+            # identique entre l'INSERT et le WHERE NOT EXISTS, troncature incluse.
+            ticket_number_raw, ticket_series_raw, ticket_id_raw = _split_receipt(row.get("receipt"))
+            ticket_number = _scalar(ticket_number_raw, max_len=TICKET_NUMBER_MAX_LEN)
+            ticket_series = _scalar(ticket_series_raw, max_len=TICKET_SERIES_MAX_LEN)
+            ticket_id = _scalar(ticket_id_raw, max_len=TICKET_ID_MAX_LEN)
             ean = _scalar(row.get("ean"), max_len=EAN_MAX_LEN)
             params_list.append((
-                shop_reference, pos_id, receipt, ean, _scalar(row.get("label_1"), max_len=LABEL_MAX_LEN),
+                shop_reference, pos_id, ticket_number, ticket_series, ticket_id, ean,
+                _scalar(row.get("label_1"), max_len=LABEL_MAX_LEN),
                 _numeric(row.get("quantity")), _numeric(row.get("total_excl_tax")),
                 _numeric(row.get("total_incl_tax")), _format_sale_date(row.get("date")),
-                receipt, ean, shop_reference,
+                ticket_number, ticket_series, ean, shop_reference,
             ))
         try:
             cursor.executemany(sql, params_list)
@@ -321,9 +354,10 @@ def insert_rows(shop_reference: str, pos_id: str, rows: list) -> int:
                 except Exception as row_err:
                     conn.rollback()
                     raise RuntimeError(
-                        f"Insertion DB échouée sur la ligne {i} (receipt={params[2]!r}, "
-                        f"ean={params[3]!r}, quantity={params[5]!r}, total_excl_tax={params[6]!r}, "
-                        f"total_incl_tax={params[7]!r}, date={params[8]!r}) : {row_err}"
+                        f"Insertion DB échouée sur la ligne {i} (ticket_number={params[2]!r}, "
+                        f"ticket_series={params[3]!r}, ean={params[5]!r}, quantity={params[7]!r}, "
+                        f"total_excl_tax={params[8]!r}, total_incl_tax={params[9]!r}, "
+                        f"date={params[10]!r}) : {row_err}"
                     ) from batch_err
 
         cursor.execute(count_sql, (shop_reference,))

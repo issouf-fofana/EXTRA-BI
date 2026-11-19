@@ -16,7 +16,8 @@ def make_rows(n: int) -> list:
     return [
         {"ean": f"EAN{i}", "label_1": f"ARTICLE {i}", "quantity": "1",
          "total_excl_tax": "10", "total_incl_tax": "12",
-         "date": "2026-11-17T10:00:00", "receipt": f"TICKET{i}"}
+         "date": "2026-11-17T10:00:00",
+         "receipt": {"nb": 1000 + i, "series": 1, "id": f"uuid-{i}"}}
         for i in range(n)
     ]
 
@@ -39,8 +40,8 @@ class FakeCursor:
         # toutes les colonnes attendues sont là (table neuve/complète), un test peut en
         # retirer pour simuler une table préexistante avec un schéma incomplet.
         self._existing_columns = existing_columns if existing_columns is not None else {
-            "shop_reference", "pos_id", "receipt", "ean", "label_1",
-            "quantity", "total_excl_tax", "total_incl_tax", "sale_date",
+            "shop_reference", "pos_id", "ticket_number", "ticket_series", "ticket_id",
+            "ean", "label_1", "quantity", "total_excl_tax", "total_incl_tax", "sale_date",
         }
 
     def execute(self, sql, params=None):
@@ -64,10 +65,11 @@ class FakeCursor:
             self._insert_execute_count += 1
             if self._fail_row_index is not None and row_index == self._fail_row_index:
                 raise RuntimeError("valeur invalide pour cette ligne (simulation)")
-            shop_reference, _pos_id, receipt, ean = params[0], params[1], params[2], params[3]
+            shop_reference = params[0]
+            ticket_number, ticket_series, ean = params[2], params[3], params[5]
             seen = self._rows_by_shop.setdefault(shop_reference, 0)
             dedup_set = self._rows_by_shop.setdefault(f"__keys_{shop_reference}", set())
-            dedup_key = (receipt, ean, shop_reference)
+            dedup_key = (ticket_number, ticket_series, ean, shop_reference)
             if dedup_key not in dedup_set:
                 dedup_set.add(dedup_key)
                 self._rows_by_shop[shop_reference] = seen + 1
@@ -77,13 +79,14 @@ class FakeCursor:
             raise RuntimeError("connexion cassée (simulation)")
         self.executemany_calls.append((sql, params_list))
         for params in params_list:
-            shop_reference, _pos_id, receipt, ean = params[0], params[1], params[2], params[3]
+            shop_reference = params[0]
+            ticket_number, ticket_series, ean = params[2], params[3], params[5]
             key = shop_reference
             seen = self._rows_by_shop.setdefault(key, 0)
-            # Simule le WHERE NOT EXISTS : une 2e ligne avec le même (receipt, ean, shop) ne
-            # s'ajoute pas (on retrouve ça via un set de clés déjà insérées, par shop).
+            # Simule le WHERE NOT EXISTS : une 2e ligne avec la même clé ne s'ajoute pas (set de
+            # clés déjà insérées, par shop).
             dedup_set = self._rows_by_shop.setdefault(f"__keys_{key}", set())
-            dedup_key = (receipt, ean, shop_reference)
+            dedup_key = (ticket_number, ticket_series, ean, shop_reference)
             if dedup_key not in dedup_set:
                 dedup_set.add(dedup_key)
                 self._rows_by_shop[key] = seen + 1
@@ -209,9 +212,9 @@ class TestInsertRows(unittest.TestCase):
         self.assertEqual(len(fake_conn.cursor_obj.executemany_calls), 1)
         sql, params_list = fake_conn.cursor_obj.executemany_calls[0]
         self.assertIn("WHERE NOT EXISTS", sql)
-        self.assertIn("receipt = ? AND ean = ? AND shop_reference = ?", sql)
-        # Les 3 derniers paramètres de chaque ligne sont la clé anti-doublon du WHERE NOT EXISTS
-        self.assertEqual(params_list[0][-3:], ("TICKET0", "EAN0", "035"))
+        self.assertIn("ticket_number = ? AND ticket_series = ? AND ean = ? AND shop_reference = ?", sql)
+        # Les 4 derniers paramètres de chaque ligne sont la clé anti-doublon du WHERE NOT EXISTS
+        self.assertEqual(params_list[0][-4:], ("1000", "1", "EAN0", "035"))
 
     def test_fast_executemany_enabled_when_supported(self):
         fake_conn = FakeConnection()
@@ -243,21 +246,21 @@ class TestInsertRows(unittest.TestCase):
 
     def test_rows_without_receipt_or_ean_are_never_sent_to_db(self):
         fake_conn = FakeConnection()
-        rows = make_rows(2) + [{"ean": None, "receipt": "T99", "label_1": "sans EAN"}]
+        rows = make_rows(2) + [{"ean": None, "receipt": {"nb": 99, "series": 1}, "label_1": "sans EAN"}]
         with mock.patch.object(db_writer, "_connection", return_value=fake_conn):
             inserted = db_writer.insert_rows("035", "pos4", rows)
         self.assertEqual(inserted, 2)
         _sql, params_list = fake_conn.cursor_obj.executemany_calls[0]
         self.assertEqual(len(params_list), 2)  # la ligne sans EAN n'est jamais envoyée au driver
 
-    def test_nested_dict_field_is_serialized_not_sent_raw(self):
-        """Rencontré en conditions réelles le 2026-11-19 (magasin 110, PROBIDEVETL02) : pyodbc
-        levait "Unknown object type dict during describe" — un champ RPOS attendu "simple" peut
-        arriver imbriqué (dict), comme observé sur d'autres endpoints RPOS (ex: supplier ->
-        {"name": ...} dans le script SSIS ASTEN). Doit être sérialisé en JSON, jamais planter."""
+    def test_nested_receipt_is_split_into_ticket_columns(self):
+        """Rencontré en conditions réelles le 2026-11-19 (magasins 110 et 417, PROBIDEVETL02) :
+        RPOS renvoie receipt comme {"nb": ..., "series": ..., "id": ...}, jamais un numéro de
+        ticket simple. Doit être éclaté en ticket_number/ticket_series/ticket_id exploitables,
+        jamais sérialisé tel quel en JSON tronqué illisible."""
         fake_conn = FakeConnection()
         rows = [{
-            "ean": "EAN1", "receipt": {"id": "r1", "number": "T001"},  # receipt imbriqué
+            "ean": "EAN1", "receipt": {"nb": 25628, "series": 1, "id": "5f297169-full-uuid"},
             "label_1": "Article", "quantity": "1",
             "total_excl_tax": "10", "total_incl_tax": "12", "date": "2026-11-17T10:00:00",
         }]
@@ -265,19 +268,18 @@ class TestInsertRows(unittest.TestCase):
             inserted = db_writer.insert_rows("035", "pos4", rows)
         self.assertEqual(inserted, 1)
         _sql, params_list = fake_conn.cursor_obj.executemany_calls[0]
-        receipt_param = params_list[0][2]
-        self.assertIsInstance(receipt_param, str)  # jamais un dict brut envoyé à pyodbc
-        self.assertIn("T001", receipt_param)
+        ticket_number, ticket_series, ticket_id = params_list[0][2], params_list[0][3], params_list[0][4]
+        self.assertEqual(ticket_number, "25628")
+        self.assertEqual(ticket_series, "1")
+        self.assertEqual(ticket_id, "5f297169-full-uuid")
 
     def test_oversized_field_is_truncated_not_sent_raw(self):
-        """Rencontré en conditions réelles le 2026-11-19, juste après la correction du cas
-        précédent (dict sérialisé en JSON) : "String data, right truncation: length 222 buffer
-        100" — le JSON produit pour un receipt imbriqué dépassait la largeur de colonne réelle.
-        Doit tronquer plutôt que planter."""
+        """Rencontré en conditions réelles le 2026-11-19 : "String data, right truncation" — un
+        champ texte peut dépasser la largeur de colonne réelle. Doit tronquer plutôt que planter,
+        y compris pour les champs de ticket désormais éclatés."""
         fake_conn = FakeConnection()
-        huge_receipt = {"id": "r1", "extra": "x" * 300}  # JSON résultant > 50 caractères
         rows = [{
-            "ean": "EAN1", "receipt": huge_receipt,
+            "ean": "EAN1", "receipt": {"nb": "1" * 100, "series": 1, "id": "x" * 300},
             "label_1": "A" * 500, "quantity": "1",
             "total_excl_tax": "10", "total_incl_tax": "12", "date": "2026-11-17T10:00:00",
         }]
@@ -285,12 +287,14 @@ class TestInsertRows(unittest.TestCase):
             inserted = db_writer.insert_rows("035", "pos4", rows)
         self.assertEqual(inserted, 1)
         _sql, params_list = fake_conn.cursor_obj.executemany_calls[0]
-        receipt_param, label_param = params_list[0][2], params_list[0][4]
-        self.assertLessEqual(len(receipt_param), 50)
+        ticket_number_param, ticket_id_param, label_param = params_list[0][2], params_list[0][4], params_list[0][6]
+        self.assertLessEqual(len(ticket_number_param), 20)
+        self.assertLessEqual(len(ticket_id_param), 50)
         self.assertLessEqual(len(label_param), 250)
-        # La clé anti-doublon (receipt dans l'INSERT et dans le WHERE) doit être tronquée de
-        # façon identique des deux côtés pour rester cohérente.
-        self.assertEqual(params_list[0][2], params_list[0][9])
+        # La clé anti-doublon (ticket_number/ticket_series dans l'INSERT et dans le WHERE) doit
+        # être tronquée de façon identique des deux côtés pour rester cohérente.
+        self.assertEqual(params_list[0][2], params_list[0][11])
+        self.assertEqual(params_list[0][3], params_list[0][12])
 
     def test_all_rows_invalid_does_not_open_connection(self):
         rows = [{"ean": None, "receipt": None}]
@@ -317,7 +321,7 @@ class TestInsertRows(unittest.TestCase):
             with self.assertRaises(RuntimeError) as ctx:
                 db_writer.insert_rows("035", "pos4", make_rows(3))
         self.assertIn("ligne 1", str(ctx.exception))
-        self.assertIn("TICKET1", str(ctx.exception))  # receipt de la ligne fautive, pour diagnostic
+        self.assertIn("1001", str(ctx.exception))  # ticket_number de la ligne fautive, pour diagnostic
         self.assertTrue(fake_conn.rolled_back)
         self.assertEqual(fake_conn.cursor_obj.executemany_calls, [])  # rien n'a été inséré
 
@@ -343,15 +347,15 @@ class TestInsertRows(unittest.TestCase):
 
         sql, _ = fake_conn.cursor_obj.executed[0]
         self.assertIn("IF OBJECT_ID", sql)
-        self.assertIn("UNIQUE (receipt, ean, shop_reference)", sql)
+        self.assertIn("UNIQUE (ticket_number, ticket_series, ean, shop_reference)", sql)
 
     def test_preexisting_table_missing_shop_reference_gets_column_added(self):
         """Cas réel rencontré le 2026-11-19 : ventes_asten_2026 existait déjà sur le serveur,
         créée par un autre moyen, sans la colonne shop_reference. insert_rows() échouait avec
         "Nom de colonne non valide : 'shop_reference'" (SQL 207). Doit maintenant ajouter la
         colonne manquante plutôt que d'échouer, sans toucher aux colonnes déjà là."""
-        existing = {"pos_id", "receipt", "ean", "label_1", "quantity",
-                    "total_excl_tax", "total_incl_tax", "sale_date"}  # shop_reference manque
+        existing = {"pos_id", "ticket_number", "ticket_series", "ticket_id", "ean", "label_1",
+                    "quantity", "total_excl_tax", "total_incl_tax", "sale_date"}  # shop_reference manque
         fake_conn = FakeConnection(existing_columns=existing)
         with mock.patch.object(db_writer, "_connection", return_value=fake_conn):
             db_writer.insert_rows("035", "pos4", make_rows(1))
