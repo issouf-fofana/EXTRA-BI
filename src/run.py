@@ -164,7 +164,20 @@ def _fetch_and_write(shop: dict, date_start: datetime, date_end: datetime, final
 
     reported = result.get("reported_count")
     total = result["total"]
-    if reported is not None and total != reported:
+    # Période couvrant (quasiment) l'instant présent (jour en cours, pas encore terminé) : le
+    # count RPOS peut légitimement augmenter PENDANT la pagination sur un magasin actif (ventes
+    # en temps réel), ce qui ferait échouer en boucle une réconciliation stricte "total ==
+    # reported" sans qu'il y ait de vraie perte de données (rencontré en conditions réelles le
+    # 2026-11-20, magasin 414 : RPOS annonçait 1689, 1725 lignes reçues — toutes les lignes
+    # annoncées au départ ont bien été reçues, plus quelques-unes arrivées entre-temps). date_end
+    # est toujours borné à NOW_SAFETY_MARGIN_MINUTES dans le passé pour une synchro incrémentale
+    # (cf. safe_now plus haut dans ce fichier), jamais littéralement >= now — on compare donc à
+    # une fenêtre récente plutôt qu'à l'instant exact. On tolère total >= reported dans ce cas
+    # précis ; total < reported reste une vraie anomalie de pagination (page manquée), jamais
+    # toléré, période récente ou non.
+    covers_now = (datetime.now(timezone.utc) - date_end) <= timedelta(minutes=NOW_SAFETY_MARGIN_MINUTES + 1)
+    reconciliation_ok = reported is None or total == reported or (covers_now and total >= reported)
+    if not reconciliation_ok:
         # Réconciliation (même esprit que salesSyncJob.js côté REASSORT_AUTO, qui recompare le
         # count RPOS vs le count local sur une fenêtre de 48h) : si RPOS a annoncé un count
         # différent de ce qu'on a effectivement reçu et écrit, on ne valide PAS le fichier — un

@@ -130,6 +130,58 @@ class TestRobustness(unittest.TestCase):
         finally:
             server.shutdown()
 
+    def test_reconciliation_tolerates_higher_count_when_period_covers_now(self):
+        """Rencontré en conditions réelles le 2026-11-20 (magasin 414, PROBIDEVETL02) : RPOS
+        annonçait 1689 lignes, 1725 reçues — le count RPOS avait augmenté EN COURS de pagination
+        (ventes en temps réel sur un magasin actif, pour une période couvrant l'instant présent).
+        Doit être accepté (total >= reported), pas rejeté comme une vraie anomalie de pagination.
+
+        forced_range se terminant à "maintenant" -> un seul chunk, période récente (comme une
+        synchro normale --date aujourd'hui), pour isoler le cas testé sans dépendre de l'historique
+        multi-chunks de sync_shop() sans forced_date (hier + aujourd'hui, 2 chunks)."""
+        from datetime import datetime, timedelta, timezone
+        # fake_reported_count=5 < les 8 lignes réellement servies -> total(8) >= reported(5).
+        server, base_url = start_fake_server(make_rows(8), fake_reported_count=5)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                with mock.patch.object(run_module, "MAX_SHOP_ATTEMPTS", 1), \
+                     self._isolated(tmp)[0], self._isolated(tmp)[1]:
+                    shop = {
+                        "pos_id": "posT", "shop_id": "1", "shop_reference": "414",
+                        "base_url": base_url, "user": VALID_USER, "password": VALID_PASSWORD,
+                    }
+                    now = datetime.now(timezone.utc)
+                    forced_range = (now - timedelta(hours=1), now)
+                    run_module.sync_shop(shop, forced_range=forced_range)  # ne doit PAS lever
+
+                    output_dir = os.path.join(tmp, "output")
+                    files = [f for f in os.listdir(output_dir) if f.endswith(".csv")]
+                    self.assertEqual(len(files), 1)
+                    self.assertEqual(sync_state.get_failing_shops(), [])
+        finally:
+            server.shutdown()
+
+    def test_reconciliation_still_fails_when_count_lower_even_if_covers_now(self):
+        """La tolérance ne doit jamais couvrir le cas inverse (total < reported, une vraie page
+        manquée) — même pour une période couvrant l'instant présent."""
+        from datetime import datetime, timedelta, timezone
+        server, base_url = start_fake_server(make_rows(5), fake_reported_count=100)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                with mock.patch.object(run_module, "MAX_SHOP_ATTEMPTS", 1), \
+                     self._isolated(tmp)[0], self._isolated(tmp)[1]:
+                    shop = {
+                        "pos_id": "posT", "shop_id": "1", "shop_reference": "414",
+                        "base_url": base_url, "user": VALID_USER, "password": VALID_PASSWORD,
+                    }
+                    now = datetime.now(timezone.utc)
+                    forced_range = (now - timedelta(hours=1), now)
+                    with self.assertRaises(Exception):
+                        run_module.sync_shop(shop, forced_range=forced_range)
+                    self.assertEqual(sync_state.get_failing_shops(), ["414"])
+        finally:
+            server.shutdown()
+
     def test_persistent_failure_does_not_advance_state(self):
         # Coupure permanente : même après MAX_SHOP_ATTEMPTS tentatives, l'état de synchro ne
         # doit jamais avancer (sinon la prochaine exécution sauterait la fenêtre en échec).
