@@ -195,8 +195,8 @@ python src/run_stock.py sync --shops 035,110
 
 ## Écriture directe en base SQL Server (en plus du CSV)
 
-`src/run.py` (ventes uniquement, pas `run_stock.py`) peut insérer chaque ligne directement dans
-une table SQL Server, **en plus** du CSV habituel — le CSV reste produit à l'identique quoi
+`src/run.py` **et** `src/run_stock.py` peuvent insérer chaque ligne directement dans une table
+SQL Server, **en plus** du CSV habituel — le CSV reste produit à l'identique quoi
 qu'il arrive, c'est un filet de sécurité qui ne dépend jamais de la base.
 
 Désactivé par défaut (`DB_ENABLED="false"` ou absent dans `.env`) — comportement actuel
@@ -301,6 +301,41 @@ CREATE TABLE ventes_asten_2026 (
     [date]                               DATETIME2       NULL,
     inserted_at                          DATETIME2       NOT NULL DEFAULT SYSUTCDATETIME(),
     CONSTRAINT UQ_ventes_asten_2026_dedup UNIQUE ([n° ticket], [série ticket], [EAN], [numéro magasin])
+);
+```
+
+### Mouvements de stock (`run_stock.py`)
+
+Même principe, variables `.env` séparées (`DB_STOCK_TABLE`, même serveur/base/identifiants que
+les ventes via `DB_SERVER`/`DB_NAME`/`DB_USER`/`DB_PASSWORD`/`DB_DRIVER`) — table distincte de
+celle des ventes, jamais partagée. Anti-doublon sur `[id mouvement]` (UUID RPOS, unique par
+mouvement — pas besoin de composer plusieurs champs comme pour les ventes).
+
+```bash
+# Dans .env, en plus de la config ventes déjà vue plus haut
+DB_STOCK_TABLE="mouvements_stock_asten_2026"
+```
+
+```sql
+CREATE TABLE mouvements_stock_asten_2026 (
+    id                           BIGINT IDENTITY(1,1) PRIMARY KEY,
+    [numéro magasin]             NVARCHAR(20)    NOT NULL,
+    [EAN]                        NVARCHAR(50)    NOT NULL,
+    [Libellé produit]            NVARCHAR(255)   NULL,
+    [EAN variante]               NVARCHAR(100)   NULL,   -- product_variant_ean
+    [N° de lot]                  NVARCHAR(100)   NULL,   -- production_batch_number
+    [EAN fin de vie]             NVARCHAR(100)   NULL,   -- end_of_life_product_ean
+    [code type mouvement]        NVARCHAR(50)    NULL,   -- stock_move_type
+    [type mouvement]             NVARCHAR(100)   NULL,   -- stock_move_type_label (ex: "Vente")
+    [quantité]                   DECIMAL(18,3)   NULL,
+    [quantité avant mouvement]   DECIMAL(18,3)   NULL,   -- previous_quantity
+    [prix de vente]              DECIMAL(18,2)   NULL,   -- selling_price
+    [prix d'achat H.T.]          DECIMAL(18,2)   NULL,   -- buying_price_excl_tax
+    [gs1 128]                    NVARCHAR(100)   NULL,   -- receipt_gs1_128
+    [id mouvement]               NVARCHAR(50)    NOT NULL,  -- id RPOS, clé anti-doublon
+    [date]                       DATETIME2       NULL,
+    inserted_at                  DATETIME2       NOT NULL DEFAULT SYSUTCDATETIME(),
+    CONSTRAINT UQ_mouvements_stock_asten_2026_dedup UNIQUE ([id mouvement])
 );
 ```
 

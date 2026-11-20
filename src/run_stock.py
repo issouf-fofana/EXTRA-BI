@@ -38,6 +38,7 @@ import export_dest
 import progress_bar
 from run_logger import RunLogger
 import mailer
+import stock_db_writer
 
 # STOCK_OUTPUT_DIR a priorité : dossier dédié aux mouvements de stock, séparé des ventes
 # (OUTPUT_DIR), pour ne pas mélanger les deux types de CSV dans le même dossier. Si absente,
@@ -76,10 +77,12 @@ def _fetch_and_write(shop: dict, date_start: datetime, date_end: datetime, final
 
     prefix = f"[{shop['shop_reference']}] tranche {chunk_index} " if chunk_index is not None else f"[{shop['shop_reference']}] "
     running_total = 0
+    all_rows = []  # accumulé en plus du CSV, pour l'insertion DB groupée par tranche (cf. stock_db_writer)
 
     def on_page(rows, reported_count):
         nonlocal running_total
         write_rows(partial_path, rows, append=True)
+        all_rows.extend(rows)
         running_total += len(rows)
         progress_bar.render(running_total, reported_count, prefix)
 
@@ -90,11 +93,25 @@ def _fetch_and_write(shop: dict, date_start: datetime, date_end: datetime, final
 
     reported = result.get("reported_count")
     total = result["total"]
-    if reported is not None and total != reported:
+    # Même tolérance que run.py::_fetch_and_write (cf. ce fichier pour le détail) : sur une
+    # période couvrant les dernières minutes, le count RPOS peut légitimement augmenter pendant
+    # la pagination (mouvements de stock en temps réel sur un magasin actif) — on tolère alors
+    # total >= reported, jamais total < reported (vraie page manquée).
+    covers_now = (datetime.now(timezone.utc) - date_end) <= timedelta(minutes=NOW_SAFETY_MARGIN_MINUTES + 1)
+    reconciliation_ok = reported is None or total == reported or (covers_now and total >= reported)
+    if not reconciliation_ok:
         os.remove(partial_path)
         raise RposError(
             f"Réconciliation échouée : RPOS annonçait {reported} ligne(s), {total} reçue(s) et écrite(s)."
         )
+
+    # Insertion en base AVANT la promotion du CSV en fichier final — même garantie que run.py
+    # (échec DB -> .part jamais promu, chunked_sync retente toute la tranche).
+    if stock_db_writer.is_configured():
+        db_inserted = stock_db_writer.insert_rows(shop["shop_reference"], all_rows)
+        db_skipped = len(all_rows) - db_inserted
+        prefix_log = f"[{shop['shop_reference']}] tranche {chunk_index}" if chunk_index is not None else f"[{shop['shop_reference']}]"
+        print(f"{prefix_log} {db_inserted} ligne(s) insérée(s) en base ({db_skipped} doublon(s) ignoré(s))")
 
     if total > 0:
         os.replace(partial_path, final_path)
@@ -174,6 +191,18 @@ def main() -> None:
             print(f"Destination externe configurée : les CSV seront aussi copiés vers {os.environ.get('EXPORT_DEST_DIR')}")
         else:
             print("Aucune destination externe configurée (EXPORT_DEST_DIR vide dans .env) — les CSV resteront uniquement dans " + OUTPUT_DIR)
+
+        # Même validation précoce que run.py (voir ce fichier pour le détail) — échoue vite et
+        # clairement plutôt qu'au milieu de la première tranche.
+        if stock_db_writer.is_configured():
+            try:
+                stock_db_writer.check_connection()
+                print(f"Base SQL Server configurée : les mouvements de stock seront aussi insérés dans {os.environ.get('DB_NAME')}.{os.environ.get('DB_STOCK_TABLE', 'mouvements_stock_asten_2026')}")
+            except Exception as db_err:
+                print(f"⚠ Connexion à la base SQL Server impossible : {db_err}", file=sys.stderr)
+                sys.exit(1)
+        else:
+            print("Aucune base SQL Server configurée (DB_ENABLED vide/false dans .env) — mouvements de stock écrits en CSV uniquement.")
 
         if mode == "sync":
             try:
