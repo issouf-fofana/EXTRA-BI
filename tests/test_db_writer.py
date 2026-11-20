@@ -70,7 +70,7 @@ class FakeCursor:
             if self._fail_row_index is not None and row_index == self._fail_row_index:
                 raise RuntimeError("valeur invalide pour cette ligne (simulation)")
             shop_reference = params[0]
-            ticket_number, ticket_series, ean = params[2], params[3], params[11]
+            ticket_number, ticket_series, ean = params[2], params[3], params[12]
             seen = self._rows_by_shop.setdefault(shop_reference, 0)
             dedup_set = self._rows_by_shop.setdefault(f"__keys_{shop_reference}", set())
             dedup_key = (ticket_number, ticket_series, ean, shop_reference)
@@ -84,7 +84,7 @@ class FakeCursor:
         self.executemany_calls.append((sql, params_list))
         for params in params_list:
             shop_reference = params[0]
-            ticket_number, ticket_series, ean = params[2], params[3], params[11]
+            ticket_number, ticket_series, ean = params[2], params[3], params[12]
             key = shop_reference
             seen = self._rows_by_shop.setdefault(key, 0)
             # Simule le WHERE NOT EXISTS : une 2e ligne avec la même clé ne s'ajoute pas (set de
@@ -299,7 +299,7 @@ class TestInsertRows(unittest.TestCase):
             inserted = db_writer.insert_rows("035", rows)
         self.assertEqual(inserted, 1)
         _sql, params_list = fake_conn.cursor_obj.executemany_calls[0]
-        ticket_number_param, ticket_id_param, label_param = params_list[0][2], params_list[0][4], params_list[0][22]
+        ticket_number_param, ticket_id_param, label_param = params_list[0][2], params_list[0][4], params_list[0][23]
         self.assertLessEqual(len(ticket_number_param), 20)
         self.assertLessEqual(len(ticket_id_param), 50)
         self.assertLessEqual(len(label_param), 250)

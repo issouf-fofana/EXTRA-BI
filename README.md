@@ -278,6 +278,7 @@ CREATE TABLE ventes_asten_2026 (
     [n° ticket]                          NVARCHAR(20)    NULL,   -- receipt.nb
     [série ticket]                       NVARCHAR(10)    NULL,   -- receipt.series
     [id ticket]                          NVARCHAR(50)    NULL,   -- UUID RPOS, receipt.id
+    [date]                               DATETIME2       NULL,
     [code département]                  NVARCHAR(50)    NULL,   -- department.code
     [nom département]                   NVARCHAR(255)   NULL,   -- department.name
     [caissier]                           NVARCHAR(255)   NULL,   -- receipt.cashier.name
@@ -298,7 +299,6 @@ CREATE TABLE ventes_asten_2026 (
     [Libellé produit]                    NVARCHAR(255)   NULL,
     [carte de fidélité]                  NVARCHAR(50)    NULL,   -- receipt.loyalty_card_number
     [motif]                              NVARCHAR(255)   NULL,
-    [date]                               DATETIME2       NULL,
     inserted_at                          DATETIME2       NOT NULL DEFAULT SYSUTCDATETIME(),
     CONSTRAINT UQ_ventes_asten_2026_dedup UNIQUE ([n° ticket], [série ticket], [EAN], [numéro magasin])
 );

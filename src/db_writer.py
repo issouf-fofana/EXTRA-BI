@@ -80,11 +80,11 @@ def _table_name() -> str:
 # regroupe executemany en un seul batch côté driver quand fast_executemany est activé.
 _INSERT_SQL_TEMPLATE = """
 INSERT INTO {table} (
-    [numéro magasin], [caisse], [n° ticket], [série ticket], [id ticket],
+    [numéro magasin], [caisse], [n° ticket], [série ticket], [id ticket], [date],
     [code département], [nom département], [caissier], [code caissier], [vendeur], [code vendeur],
     [EAN], [EAN D.L.V. / variante / N° de lot], [EAN saisi], [prix d'origine], [prix forcé], [quantité vendue],
     [CA T.T.C.], [CA H.T.], [total T.V.A.], [taux T.V.A.], [remises], [Libellé produit],
-    [carte de fidélité], [motif], [date]
+    [carte de fidélité], [motif]
 )
 SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 WHERE NOT EXISTS (
@@ -220,6 +220,7 @@ BEGIN
         [n° ticket]                                NVARCHAR(20)    NULL,
         [série ticket]                             NVARCHAR(10)    NULL,
         [id ticket]                                NVARCHAR(50)    NULL,
+        [date]                                     DATETIME2       NULL,
         [code département]                        NVARCHAR(50)    NULL,
         [nom département]                         NVARCHAR(255)   NULL,
         [caissier]                                 NVARCHAR(255)   NULL,
@@ -240,7 +241,6 @@ BEGIN
         [Libellé produit]                          NVARCHAR(255)   NULL,
         [carte de fidélité]                        NVARCHAR(50)    NULL,
         [motif]                                    NVARCHAR(255)   NULL,
-        [date]                                     DATETIME2       NULL,
         inserted_at                                DATETIME2       NOT NULL DEFAULT SYSUTCDATETIME(),
         CONSTRAINT UQ_{table_unquoted}_dedup UNIQUE ([n° ticket], [série ticket], [EAN], [numéro magasin])
     );
@@ -419,6 +419,7 @@ def insert_rows(shop_reference: str, rows: list, receipt_info_by_id: dict = None
                 shop_reference,
                 _scalar(till_raw, max_len=TILL_CODE_MAX_LEN),
                 ticket_number, ticket_series, ticket_id,
+                _format_sale_date(row.get("date")),
                 _scalar(dept_code_raw, max_len=DEPT_CODE_MAX_LEN),
                 _scalar(dept_name_raw, max_len=DEPT_NAME_MAX_LEN),
                 _scalar(cashier_name_raw, max_len=NAME_MAX_LEN),
@@ -436,7 +437,6 @@ def insert_rows(shop_reference: str, rows: list, receipt_info_by_id: dict = None
                 _scalar(row.get("label_1"), max_len=LABEL_MAX_LEN),
                 _scalar(loyalty_raw, max_len=CODE_MAX_LEN),
                 _scalar(row.get("motive_text"), max_len=MOTIVE_MAX_LEN),
-                _format_sale_date(row.get("date")),
                 ticket_number, ticket_series, ean, shop_reference,
             ))
         try:
@@ -456,9 +456,9 @@ def insert_rows(shop_reference: str, rows: list, receipt_info_by_id: dict = None
                     conn.rollback()
                     raise RuntimeError(
                         f"Insertion DB échouée sur la ligne {i} (ticket_number={params[2]!r}, "
-                        f"ticket_series={params[3]!r}, ean={params[11]!r}, quantity={params[16]!r}, "
-                        f"total_incl_tax={params[17]!r}, total_excl_tax={params[18]!r}, "
-                        f"date={params[-5]!r}) : {row_err}"
+                        f"ticket_series={params[3]!r}, ean={params[12]!r}, quantity={params[17]!r}, "
+                        f"total_incl_tax={params[18]!r}, total_excl_tax={params[19]!r}, "
+                        f"date={params[5]!r}) : {row_err}"
                     ) from batch_err
 
         cursor.execute(count_sql, (shop_reference,))
