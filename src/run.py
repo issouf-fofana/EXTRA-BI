@@ -25,6 +25,7 @@ direct, sans aucune modification du projet REASSORT_AUTO lui-même.
 """
 import os
 import sys
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta, timezone
 
 from dotenv import load_dotenv
@@ -59,6 +60,14 @@ OVERLAP_MINUTES = 30  # même marge de sécurité que REASSORT_AUTO, pour ne jam
 NOW_SAFETY_MARGIN_MINUTES = 2
 
 MAX_SHOP_ATTEMPTS = chunked_sync.MAX_SHOP_ATTEMPTS
+
+# Nombre d'appels /api/receipt/ simultanés (un par ticket unique, cf. _fetch_and_write) — sans
+# parallélisme, un magasin à volume moyen peut prendre plusieurs minutes PAR PAGE rien que pour
+# ces appels (rencontré en conditions réelles le 2026-11-20, magasin 414 : 7 minutes sans
+# progression visible). RPOS n'a pas documenté de limite de connexions simultanées par compte —
+# valeur prudente plutôt qu'agressive, à ajuster si RPOS se montre instable avec ce niveau de
+# charge concurrente.
+RECEIPT_FETCH_WORKERS = 8
 
 # Taille d'une tranche temporelle (en jours). La période totale à récupérer (24h en synchro, ou
 # plusieurs mois en backfill) est découpée en tranches de cette taille, chacune traitée et
@@ -115,16 +124,34 @@ def _fetch_and_write(shop: dict, date_start: datetime, date_end: datetime, final
 
     def on_page(rows, reported_count):
         nonlocal running_total
+        # Appels /api/receipt/ en parallèle (RECEIPT_FETCH_WORKERS threads) — un par ticket
+        # unique de cette page, jamais répété pour un ticket déjà vu (cache receipt_info_by_id
+        # partagé sur toute la tranche). Sans parallélisme, un magasin à volume moyen peut
+        # prendre plusieurs minutes PAR PAGE rien que pour ces appels (rencontré en conditions
+        # réelles le 2026-11-20, magasin 414 : 7 minutes sans progression visible).
+        new_ticket_ids = []
         for row in rows:
             receipt = row.get("receipt")
             ticket_id = receipt.get("id") if isinstance(receipt, dict) else None
-            if ticket_id and ticket_id not in receipt_info_by_id:
-                try:
-                    receipt_info_by_id[ticket_id] = fetch_receipt_info(shop, ticket_id)
-                except RposError:
-                    # caisse/caissier non critiques pour la vente elle-même — une colonne vide
-                    # plutôt que de faire échouer toute la tranche pour cette seule info.
-                    receipt_info_by_id[ticket_id] = {}
+            if ticket_id and ticket_id not in receipt_info_by_id and ticket_id not in new_ticket_ids:
+                new_ticket_ids.append(ticket_id)
+
+        if new_ticket_ids:
+            with ThreadPoolExecutor(max_workers=RECEIPT_FETCH_WORKERS) as executor:
+                future_to_id = {
+                    executor.submit(fetch_receipt_info, shop, ticket_id): ticket_id
+                    for ticket_id in new_ticket_ids
+                }
+                for future in as_completed(future_to_id):
+                    ticket_id = future_to_id[future]
+                    try:
+                        receipt_info_by_id[ticket_id] = future.result()
+                    except RposError:
+                        # caisse/caissier non critiques pour la vente elle-même — une colonne
+                        # vide plutôt que de faire échouer toute la tranche pour cette seule info.
+                        receipt_info_by_id[ticket_id] = {}
+                    progress_bar.render(running_total, reported_count, prefix + "(détails tickets) ")
+
         write_rows(partial_path, rows, shop_reference=shop["shop_reference"], receipt_info_by_id=receipt_info_by_id, append=True)
         all_rows.extend(rows)
         running_total += len(rows)
