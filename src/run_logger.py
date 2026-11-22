@@ -11,6 +11,7 @@ inspecter/transférer, et aucun risque de corruption si deux exécutions se chev
 """
 import os
 import sys
+import threading
 from datetime import datetime, timezone
 
 LOGS_DIR = os.environ.get("LOGS_DIR", os.path.join(os.path.dirname(__file__), "..", "logs"))
@@ -32,6 +33,13 @@ class RunLogger:
         self._real_stderr = sys.stderr
         self.ok_shops = []       # [(shop_reference, lignes_total)]
         self.failed_shops = []   # [(shop_reference, message_erreur)]
+        # run_stock.py traite désormais plusieurs magasins en parallèle (ThreadPoolExecutor) —
+        # protège les appends concurrents à ok_shops/failed_shops (rencontré en conception le
+        # 2026-11-22 : list.append() seul n'est pas garanti thread-safe dans tous les cas).
+        # write()/flush() n'ont pas besoin de ce verrou : chaque print() fait un seul appel avec
+        # la ligne complète, le pire risque est juste un ordre d'affichage entrelacé entre
+        # threads, jamais une corruption.
+        self._lock = threading.Lock()
 
     def write(self, data: str) -> None:
         # Intercepte tout ce qui passe par print()/sys.stdout — écrit dans le fichier ET dans
@@ -63,10 +71,12 @@ class RunLogger:
         return False  # ne jamais avaler une exception
 
     def record_shop_ok(self, shop_reference: str, total_lines: int) -> None:
-        self.ok_shops.append((shop_reference, total_lines))
+        with self._lock:
+            self.ok_shops.append((shop_reference, total_lines))
 
     def record_shop_failed(self, shop_reference: str, error_message: str) -> None:
-        self.failed_shops.append((shop_reference, error_message))
+        with self._lock:
+            self.failed_shops.append((shop_reference, error_message))
 
     def has_errors(self) -> bool:
         return len(self.failed_shops) > 0

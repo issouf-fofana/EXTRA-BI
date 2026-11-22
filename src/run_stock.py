@@ -15,6 +15,7 @@ sont deux flux indépendants, qui ne doivent jamais s'écraser mutuellement.
 """
 import os
 import sys
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta, timezone
 
 from dotenv import load_dotenv
@@ -39,6 +40,7 @@ import progress_bar
 from run_logger import RunLogger
 import mailer
 import stock_db_writer
+import shop_lock
 
 # STOCK_OUTPUT_DIR a priorité : dossier dédié aux mouvements de stock, séparé des ventes
 # (OUTPUT_DIR), pour ne pas mélanger les deux types de CSV dans le même dossier. Si absente,
@@ -55,6 +57,12 @@ NOW_SAFETY_MARGIN_MINUTES = 2
 
 MAX_SHOP_ATTEMPTS = chunked_sync.MAX_SHOP_ATTEMPTS
 CHUNK_DAYS = 1  # même principe que run.py : découpage pour robustesse/reprise sur gros volume
+
+# Traite plusieurs magasins en parallèle plutôt qu'un par un — chaque magasin peut viser un
+# serveur RPOS physiquement différent (pos1-prod, pos4-prod, pos16-prod, ...), donc un seul
+# magasin lent ou en panne ne doit pas retarder tous les suivants (décision explicite de
+# l'utilisateur le 2026-11-22, même pattern que RECEIPT_FETCH_WORKERS dans run.py).
+STOCK_SYNC_WORKERS = 10
 
 
 def load_shops() -> list:
@@ -165,6 +173,34 @@ def backfill_shop(shop: dict, days: int) -> int:
     return _sync_or_backfill(shop, date_start, now, "backfill")
 
 
+def _process_shop(shop: dict, logger: RunLogger, mode: str, forced_date: date = None,
+                   forced_range: tuple = None, days: int = None) -> None:
+    """Traite UN magasin (sync ou backfill), destiné à être soumis à un ThreadPoolExecutor.
+    Acquiert d'abord un verrou par magasin (cf. shop_lock) : si une autre exécution de
+    run_stock.py traite déjà ce magasin (cron qui se chevauche — confirmé possible par
+    l'utilisateur le 2026-11-22), on l'ignore silencieusement cette fois-ci plutôt que
+    d'attendre ou de le retraiter en double — il sera repris normalement au prochain passage.
+    Jamais une erreur de CE magasin ne doit remonter jusqu'à l'appelant : chaque future doit
+    pouvoir échouer indépendamment des autres soumises au même executor."""
+    shop_reference = shop["shop_reference"]
+    if not shop_lock.acquire(shop_reference):
+        print(f"[{shop_reference}] déjà en cours de traitement par une autre exécution — ignoré")
+        return
+
+    try:
+        if mode == "sync":
+            total = sync_shop(ensure_shop_id(shop), forced_date=forced_date, forced_range=forced_range)
+        else:
+            total = backfill_shop(ensure_shop_id(shop), days)
+        logger.record_shop_ok(shop_reference, total)
+    except Exception as err:
+        msg = f"ÉCHEC définitif après {MAX_SHOP_ATTEMPTS} tentative(s) : {err}"
+        print(f"[{shop_reference}] {msg}", file=sys.stderr)
+        logger.record_shop_failed(shop_reference, msg)
+    finally:
+        shop_lock.release(shop_reference)
+
+
 def main() -> None:
     if len(sys.argv) < 2 or sys.argv[1] not in ("sync", "backfill"):
         print(
@@ -213,25 +249,23 @@ def main() -> None:
             except ValueError as err:
                 print(str(err), file=sys.stderr)
                 sys.exit(1)
-            for shop in shops:
-                try:
-                    total = sync_shop(ensure_shop_id(shop), forced_date=forced_date, forced_range=forced_range)
-                    logger.record_shop_ok(shop["shop_reference"], total)
-                except Exception as err:
-                    msg = f"ÉCHEC définitif après {MAX_SHOP_ATTEMPTS} tentative(s) : {err}"
-                    print(f"[{shop['shop_reference']}] {msg}", file=sys.stderr)
-                    logger.record_shop_failed(shop["shop_reference"], msg)
+            with ThreadPoolExecutor(max_workers=STOCK_SYNC_WORKERS) as executor:
+                futures = [
+                    executor.submit(_process_shop, shop, logger, "sync", forced_date=forced_date, forced_range=forced_range)
+                    for shop in shops
+                ]
+                for future in as_completed(futures):
+                    future.result()  # propage une éventuelle exception inattendue (bug, pas un échec RPOS normal déjà géré dans _process_shop)
         elif mode == "backfill":
             positional = chunked_sync.positional_args(sys.argv)
             days = int(positional[0]) if positional else 90
-            for shop in shops:
-                try:
-                    total = backfill_shop(ensure_shop_id(shop), days)
-                    logger.record_shop_ok(shop["shop_reference"], total)
-                except Exception as err:
-                    msg = f"ÉCHEC définitif après {MAX_SHOP_ATTEMPTS} tentative(s) : {err}"
-                    print(f"[{shop['shop_reference']}] {msg}", file=sys.stderr)
-                    logger.record_shop_failed(shop["shop_reference"], msg)
+            with ThreadPoolExecutor(max_workers=STOCK_SYNC_WORKERS) as executor:
+                futures = [
+                    executor.submit(_process_shop, shop, logger, "backfill", days=days)
+                    for shop in shops
+                ]
+                for future in as_completed(futures):
+                    future.result()
 
         failing = sync_state.get_failing_shops()
         if failing:

@@ -184,6 +184,16 @@ mêmes `shops.json`/`.env` (`RPOS_USER`/`RPOS_PASSWORD`/`EXPORT_DEST_DIR`/logs/e
 - Fichiers nommés `{code_magasin}_mouvements-stock_{horodatage}.csv`.
 - Emails préfixés `[rpos-stock-extractor]` (au lieu de `[rpos-sales-extractor]`) pour les
   distinguer dans la boîte mail si les deux tournent en cron sur le même serveur.
+- **Magasins traités en parallèle** (`STOCK_SYNC_WORKERS = 10` dans `src/run_stock.py`), pas un
+  par un — chaque magasin peut viser un serveur RPOS physiquement différent, un seul lent ou en
+  panne ne doit pas retarder tous les suivants.
+- **Verrou par magasin** (`src/shop_lock.py`, fichiers sous `data/locks/`) : si une exécution
+  précédente de `run_stock.py` traite encore un magasin au moment où une nouvelle exécution
+  démarre (cron qui se chevauche, ex: programmé toutes les 30 min alors qu'une synchro peut
+  parfois prendre plus longtemps), ce magasin est **ignoré** par la nouvelle exécution — jamais
+  attendu, jamais retraité en double. Il est repris normalement au prochain passage. Un verrou
+  resté bloqué à cause d'un crash/kill du process précédent expire automatiquement après
+  `LOCK_MAX_AGE_MINUTES` (120 minutes par défaut) et ne nécessite aucun nettoyage manuel.
 
 ```bash
 python src/run_stock.py sync
