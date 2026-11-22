@@ -79,6 +79,21 @@ plutôt que de silencieusement ne rien traiter.
 Les fichiers CSV sont écrits dans `data/output/` (configurable via la variable d'environnement
 `OUTPUT_DIR`).
 
+### Magasins traités en parallèle, avec verrou anti-chevauchement
+
+`run.py` traite jusqu'à `SHOP_SYNC_WORKERS` (10 par défaut) magasins **en parallèle** — chaque
+magasin peut viser un serveur RPOS physiquement différent, un seul lent ou en panne ne doit pas
+retarder tous les suivants (même mécanisme que `run_stock.py`, décrit plus bas).
+
+Si une nouvelle exécution démarre alors qu'une précédente traite encore un magasin (cron pouvant
+se chevaucher, ex: programmé toutes les 30 min alors qu'une synchro peut parfois prendre plus
+longtemps), ce magasin est **ignoré** par la nouvelle exécution — jamais attendu, jamais retraité
+en double. Il est repris normalement au prochain passage. Verrou géré par `src/shop_lock.py`
+(fichiers `data/locks/sales_<magasin>.lock`, distincts des locks `stock_<magasin>.lock` de
+`run_stock.py` : une synchro ventes en cours sur un magasin n'empêche jamais sa synchro stock, et
+réciproquement). Un verrou resté bloqué par un crash/kill expire automatiquement après
+`LOCK_MAX_AGE_MINUTES` (120 minutes), sans nettoyage manuel requis.
+
 ### Copie automatique vers une destination externe
 
 Si `EXPORT_DEST_DIR` est renseigné dans `.env` (ex: un partage SMB déjà monté manuellement sur

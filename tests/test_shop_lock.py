@@ -41,6 +41,15 @@ class TestShopLock(unittest.TestCase):
                 self.assertTrue(shop_lock.acquire("035"))
                 self.assertTrue(shop_lock.acquire("110"))  # magasin différent, pas bloqué
 
+    def test_different_prefixes_do_not_interfere(self):
+        """run.py (ventes, prefix="sales") et run_stock.py (stock, prefix="stock" par défaut) ne
+        doivent jamais s'empêcher mutuellement de traiter le même magasin — deux flux
+        indépendants, même principe que leurs fichiers sync_state.json déjà séparés."""
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(shop_lock, "LOCK_DIR", tmp):
+                self.assertTrue(shop_lock.acquire("035", prefix="stock"))
+                self.assertTrue(shop_lock.acquire("035", prefix="sales"))
+
     def test_stale_lock_is_treated_as_orphaned_and_reacquired(self):
         """Rencontré en conception le 2026-11-22 : un process précédent qui plante/est tué sans
         passer par release() laisserait sinon ce magasin ignoré indéfiniment."""

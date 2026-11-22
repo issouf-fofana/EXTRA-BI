@@ -5,13 +5,16 @@ import os
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 import run as run_module
+import shop_lock
 import sync_state
 import db_writer
+from run_logger import RunLogger
 from fake_rpos_server import start_fake_server, VALID_USER, VALID_PASSWORD
 
 
@@ -159,6 +162,82 @@ class TestRunDbWrite(unittest.TestCase):
                     self.assertEqual(files, [])  # aucun fichier final promu
         finally:
             server.shutdown()
+
+
+class TestSalesParallelProcessing(unittest.TestCase):
+    """Vérifie _process_shop() + le verrou par magasin (prefix="sales") pour run.py — même
+    principe que tests.test_stock_run_end_to_end.TestStockParallelProcessing, confirmé
+    explicitement par l'utilisateur le 2026-11-22 pour les ventes aussi."""
+
+    def test_multiple_shops_processed_via_executor_independently(self):
+        server, base_url = start_fake_server(
+            make_rows(2),
+            shops=[{"id": "uuid-035", "reference": "035", "name": "Magasin test"}],
+        )
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                state_file = os.path.join(tmp, "sync_state.json")
+                output_dir = os.path.join(tmp, "output")
+                lock_dir = os.path.join(tmp, "locks")
+                with mock.patch.object(sync_state, "STATE_FILE", state_file), \
+                     mock.patch.object(run_module, "OUTPUT_DIR", output_dir), \
+                     mock.patch.object(shop_lock, "LOCK_DIR", lock_dir):
+                    good_shop = {
+                        "pos_id": "posT", "shop_id": "1", "shop_reference": "035",
+                        "base_url": base_url, "user": VALID_USER, "password": VALID_PASSWORD,
+                    }
+                    bad_shop = {
+                        "pos_id": "posT", "shop_id": "1", "shop_reference": "999",
+                        "base_url": "https://inconnu.invalid", "user": VALID_USER, "password": VALID_PASSWORD,
+                    }
+                    with RunLogger("sync") as logger:
+                        with ThreadPoolExecutor(max_workers=2) as executor:
+                            futures = [
+                                executor.submit(run_module._process_shop, good_shop, logger, "sync"),
+                                executor.submit(run_module._process_shop, bad_shop, logger, "sync"),
+                            ]
+                            for future in as_completed(futures):
+                                future.result()
+
+                    self.assertEqual([ref for ref, _ in logger.ok_shops], ["035"])
+                    self.assertEqual([ref for ref, _ in logger.failed_shops], ["999"])
+        finally:
+            server.shutdown()
+
+    def test_shop_already_locked_is_skipped_not_reprocessed(self):
+        server, base_url = start_fake_server(
+            make_rows(2),
+            shops=[{"id": "uuid-035", "reference": "035", "name": "Magasin test"}],
+        )
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                state_file = os.path.join(tmp, "sync_state.json")
+                output_dir = os.path.join(tmp, "output")
+                lock_dir = os.path.join(tmp, "locks")
+                with mock.patch.object(sync_state, "STATE_FILE", state_file), \
+                     mock.patch.object(run_module, "OUTPUT_DIR", output_dir), \
+                     mock.patch.object(shop_lock, "LOCK_DIR", lock_dir):
+                    shop = {
+                        "pos_id": "posT", "shop_id": "1", "shop_reference": "035",
+                        "base_url": base_url, "user": VALID_USER, "password": VALID_PASSWORD,
+                    }
+                    self.assertTrue(shop_lock.acquire("035", prefix="sales"))  # simule une exécution déjà en cours
+
+                    with RunLogger("sync") as logger:
+                        run_module._process_shop(shop, logger, "sync")
+
+                    self.assertEqual(logger.ok_shops, [])
+                    self.assertEqual(logger.failed_shops, [])
+        finally:
+            server.shutdown()
+
+    def test_sales_lock_does_not_block_stock_lock_for_same_shop(self):
+        """Le lock "sales" ne doit jamais empêcher le lock "stock" sur le même magasin (deux
+        flux indépendants, cf. run_stock.py)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(shop_lock, "LOCK_DIR", tmp):
+                self.assertTrue(shop_lock.acquire("035", prefix="sales"))
+                self.assertTrue(shop_lock.acquire("035", prefix="stock"))
 
 
 if __name__ == "__main__":
