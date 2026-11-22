@@ -17,6 +17,12 @@ PAGE_SIZE = 250
 TIMEOUT_S = 20
 MAX_RETRIES = 3
 
+# /api/stock_move/ sert des pages bien plus grosses (STOCK_MOVE_PAGE_SIZE=1000, contre 250 pour
+# /api/product_line/) — un timeout de 20s suffisant pour les ventes a provoqué des "Read timed
+# out" systématiques sur les mouvements de stock (rencontré en conditions réelles le 2026-11-22,
+# magasins 035/050/110/120, PROBIDEVETL02 : échec des 3 tentatives sur tous les magasins testés).
+STOCK_TIMEOUT_S = 60
+
 # Délai entre tentatives (secondes), multiplié par le numéro de tentative : 2s puis 4s avant la
 # 2e/3e tentative. Augmenté depuis 0.5s/1s (rencontré en conditions réelles le 2026-11-19 :
 # magasins 110 et 417, RPOS 502 sur les 3 tentatives HTTP consécutives malgré un retry existant —
@@ -32,14 +38,14 @@ class RposError(Exception):
     pass
 
 
-def _rpos_get(shop: dict, path: str, params: dict) -> dict:
+def _rpos_get(shop: dict, path: str, params: dict, timeout: float = TIMEOUT_S) -> dict:
     url = shop["base_url"].rstrip("/") + path
     auth = HTTPBasicAuth(shop["user"], shop["password"])
 
     last_err = None
     for attempt in range(1, MAX_RETRIES + 1):
         try:
-            resp = requests.get(url, params=params, auth=auth, timeout=TIMEOUT_S, verify=False)
+            resp = requests.get(url, params=params, auth=auth, timeout=timeout, verify=False)
             if resp.status_code in TRANSIENT_STATUS_CODES:
                 raise RposError(f"RPOS {resp.status_code} sur {path} (tentative {attempt})")
             resp.raise_for_status()
@@ -163,7 +169,7 @@ def fetch_stock_move_page(shop: dict, date_start, date_end, page: int, page_size
         "date_1": fmt(date_end),
         "page": page,
         "page_size": page_size,
-    })
+    }, timeout=STOCK_TIMEOUT_S)
 
 
 def fetch_all_stock_moves(shop: dict, date_start, date_end, on_page) -> dict:
