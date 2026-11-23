@@ -23,6 +23,13 @@ MAX_RETRIES = 3
 # magasins 035/050/110/120, PROBIDEVETL02 : échec des 3 tentatives sur tous les magasins testés).
 STOCK_TIMEOUT_S = 60
 
+# /api/delivery/ et /api/delivery_line/ ont montré une forte variabilité de temps de réponse en
+# conditions réelles le 2026-11-23 (magasin 035) : un appel a dépassé 90s (surcharge RPOS
+# ponctuelle, probablement liée au filtre created_at_0/created_at_1 sur delivery_line, moins
+# optimisé que date_0/date_1), un appel identique quelques minutes plus tard a répondu en 1.3s.
+# Timeout généreux par précaution, même principe que STOCK_TIMEOUT_S.
+DELIVERY_TIMEOUT_S = 60
+
 # Délai entre tentatives (secondes), multiplié par le numéro de tentative : 2s puis 4s avant la
 # 2e/3e tentative. Augmenté depuis 0.5s/1s (rencontré en conditions réelles le 2026-11-19 :
 # magasins 110 et 417, RPOS 502 sur les 3 tentatives HTTP consécutives malgré un retry existant —
@@ -197,4 +204,83 @@ def fetch_all_stock_moves(shop: dict, date_start, date_end, on_page) -> dict:
         if len(rows) < page_size:
             break
         page += 1
+    return {"total": total, "reported_count": reported_count}
+
+
+DELIVERY_PAGE_SIZE = 250
+
+
+def fetch_delivery_page(shop: dict, date_start, date_end, page: int) -> dict:
+    """Récupère une seule page de réceptions de commande (en-têtes) pour un magasin/période
+    donnés. Filtre correctement sur date_0/date_1 (confirmé par appel réel le 2026-11-23,
+    magasin 035 — contrairement à /api/delivery_line/, cf. fetch_delivery_line_page).
+    shop["shop_id"] doit être l'UUID RPOS (voir resolve_shop_id), jamais le code magasin humain.
+    """
+    fmt = lambda d: d.strftime("%Y-%m-%dT%H:%M:%S")
+    return _rpos_get(shop, "/api/delivery/", {
+        "shop": shop["shop_id"],
+        "date_0": fmt(date_start),
+        "date_1": fmt(date_end),
+        "page": page,
+        "page_size": DELIVERY_PAGE_SIZE,
+    }, timeout=DELIVERY_TIMEOUT_S)
+
+
+def fetch_all_deliveries(shop: dict, date_start, date_end, on_page) -> dict:
+    """Récupère TOUTES les réceptions de commande (en-têtes) d'un magasin sur une période, en
+    paginant via next_page (même modèle que /api/product_line/, confirmé par appel réel le
+    2026-11-23 — contrairement à /api/stock_move/, qui n'a pas ce champ)."""
+    page = 1
+    total = 0
+    reported_count = None
+    while True:
+        data = fetch_delivery_page(shop, date_start, date_end, page)
+        if reported_count is None:
+            reported_count = data.get("count")
+        rows = data.get("results", [])
+        total += len(rows)
+        on_page(rows, reported_count)
+        next_page = data.get("next_page")
+        if not next_page:
+            break
+        page = next_page
+    return {"total": total, "reported_count": reported_count}
+
+
+def fetch_delivery_line_page(shop: dict, date_start, date_end, page: int) -> dict:
+    """Récupère une seule page de lignes d'article reçues pour un magasin/période donnés.
+
+    IMPORTANT (confirmé par appel réel le 2026-11-23, magasin 035) : /api/delivery_line/ IGNORE
+    silencieusement le filtre date_0/date_1 (renvoie le count total non filtré) — il faut filtrer
+    sur created_at_0/created_at_1 à la place, qui ne diverge que de quelques secondes de la date
+    de la réception parente (delivery.date), fiable pour une fenêtre journalière/horaire.
+    shop["shop_id"] doit être l'UUID RPOS (voir resolve_shop_id), jamais le code magasin humain.
+    """
+    fmt = lambda d: d.strftime("%Y-%m-%dT%H:%M:%S")
+    return _rpos_get(shop, "/api/delivery_line/", {
+        "shop": shop["shop_id"],
+        "created_at_0": fmt(date_start),
+        "created_at_1": fmt(date_end),
+        "page": page,
+        "page_size": DELIVERY_PAGE_SIZE,
+    }, timeout=DELIVERY_TIMEOUT_S)
+
+
+def fetch_all_delivery_lines(shop: dict, date_start, date_end, on_page) -> dict:
+    """Récupère TOUTES les lignes d'article reçues d'un magasin sur une période, en paginant via
+    next_page (même modèle que /api/delivery/ et /api/product_line/)."""
+    page = 1
+    total = 0
+    reported_count = None
+    while True:
+        data = fetch_delivery_line_page(shop, date_start, date_end, page)
+        if reported_count is None:
+            reported_count = data.get("count")
+        rows = data.get("results", [])
+        total += len(rows)
+        on_page(rows, reported_count)
+        next_page = data.get("next_page")
+        if not next_page:
+            break
+        page = next_page
     return {"total": total, "reported_count": reported_count}

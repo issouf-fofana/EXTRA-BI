@@ -39,6 +39,12 @@ class FakeRposHandler(BaseHTTPRequestHandler):
     all_stock_moves = []
     stock_move_page_size = 1000
     last_stock_move_params = None
+    # Réceptions de commande fournisseur (/api/delivery/ + /api/delivery_line/), injectées par
+    # le test — pagination AVEC next_page (même modèle que /api/product_line/, confirmé par
+    # appel réel le 2026-11-23, contrairement à /api/stock_move/).
+    all_deliveries = []
+    all_delivery_lines = []
+    delivery_page_size = 250
 
     def log_message(self, fmt, *args):
         pass  # silence les logs HTTP pendant les tests
@@ -80,6 +86,21 @@ class FakeRposHandler(BaseHTTPRequestHandler):
             self.wfile.write(body)
             return
 
+        if parsed.path in ("/api/delivery/", "/api/delivery_line/"):
+            rows = type(self).all_deliveries if parsed.path == "/api/delivery/" else type(self).all_delivery_lines
+            page_size = type(self).delivery_page_size
+            page = int(qs.get("page", ["1"])[0])
+            start = (page - 1) * page_size
+            end = start + page_size
+            page_rows = rows[start:end]
+            next_page = page + 1 if end < len(rows) else None
+            body = json.dumps({"count": len(rows), "next_page": next_page, "results": page_rows}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+            return
+
         if parsed.path != "/api/product_line/":
             self.send_response(404)
             self.end_headers()
@@ -112,7 +133,8 @@ class FakeRposHandler(BaseHTTPRequestHandler):
 
 def start_fake_server(rows: list, shops: list = None, fail_after_page: int = None,
                        fake_reported_count: int = None, stock_moves: list = None,
-                       stock_move_page_size: int = None) -> tuple:
+                       stock_move_page_size: int = None, deliveries: list = None,
+                       delivery_lines: list = None) -> tuple:
     """Démarre le faux serveur sur un port libre, dans un thread. Retourne (server, base_url)."""
     FakeRposHandler.all_rows = rows
     if shops is not None:
@@ -125,6 +147,8 @@ def start_fake_server(rows: list, shops: list = None, fail_after_page: int = Non
     if stock_move_page_size is not None:
         FakeRposHandler.stock_move_page_size = stock_move_page_size
     FakeRposHandler.last_stock_move_params = None
+    FakeRposHandler.all_deliveries = deliveries if deliveries is not None else []
+    FakeRposHandler.all_delivery_lines = delivery_lines if delivery_lines is not None else []
     server = HTTPServer(("127.0.0.1", 0), FakeRposHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
