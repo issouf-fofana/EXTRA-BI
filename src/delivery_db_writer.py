@@ -149,7 +149,7 @@ BEGIN
         [validé par]            NVARCHAR(100)   NULL,
         [statut commande]       NVARCHAR(100)   NULL,
         [quantité totale]       DECIMAL(18,3)   NULL,
-        [montant total H.T.]    DECIMAL(18,2)   NULL,
+        [montant total H.T.]    DECIMAL(18,4)   NULL,
         [fournisseur]           NVARCHAR(255)   NULL,
         [code fournisseur]      NVARCHAR(50)    NULL,
         [n° commande]           NVARCHAR(50)    NULL,
@@ -174,7 +174,7 @@ _DELIVERY_EXPECTED_COLUMNS = {
     "validé par": "NVARCHAR(100) NULL",
     "statut commande": "NVARCHAR(100) NULL",
     "quantité totale": "DECIMAL(18,3) NULL",
-    "montant total H.T.": "DECIMAL(18,2) NULL",
+    "montant total H.T.": "DECIMAL(18,4) NULL",
     "fournisseur": "NVARCHAR(255) NULL",
     "code fournisseur": "NVARCHAR(50) NULL",
     "n° commande": "NVARCHAR(50) NULL",
@@ -213,12 +213,12 @@ BEGIN
         [quantité commandée]    DECIMAL(18,3)   NULL,
         [quantité livrée]       DECIMAL(18,3)   NULL,
         [quantité retournée]    DECIMAL(18,3)   NULL,
-        [prix vente]            DECIMAL(18,2)   NULL,
-        [prix achat T.T.C.]     DECIMAL(18,2)   NULL,
-        [prix achat produit]    DECIMAL(18,2)   NULL,
-        [prix achat H.T.]       DECIMAL(18,2)   NULL,
-        [valorisation H.T.]     DECIMAL(18,2)   NULL,
-        [valorisation T.T.C.]   DECIMAL(18,2)   NULL,
+        [prix vente]            DECIMAL(18,4)   NULL,
+        [prix achat T.T.C.]     DECIMAL(18,4)   NULL,
+        [prix achat produit]    DECIMAL(18,4)   NULL,
+        [prix achat H.T.]       DECIMAL(18,4)   NULL,
+        [valorisation H.T.]     DECIMAL(18,4)   NULL,
+        [valorisation T.T.C.]   DECIMAL(18,4)   NULL,
         [id ligne]              NVARCHAR(50)    NOT NULL,
         inserted_at             DATETIME2       NOT NULL DEFAULT SYSUTCDATETIME(),
         CONSTRAINT UQ_{table_unquoted}_dedup UNIQUE ([id ligne])
@@ -235,29 +235,49 @@ _DELIVERY_LINE_EXPECTED_COLUMNS = {
     "quantité commandée": "DECIMAL(18,3) NULL",
     "quantité livrée": "DECIMAL(18,3) NULL",
     "quantité retournée": "DECIMAL(18,3) NULL",
-    "prix vente": "DECIMAL(18,2) NULL",
-    "prix achat T.T.C.": "DECIMAL(18,2) NULL",
-    "prix achat produit": "DECIMAL(18,2) NULL",
-    "prix achat H.T.": "DECIMAL(18,2) NULL",
-    "valorisation H.T.": "DECIMAL(18,2) NULL",
-    "valorisation T.T.C.": "DECIMAL(18,2) NULL",
+    "prix vente": "DECIMAL(18,4) NULL",
+    "prix achat T.T.C.": "DECIMAL(18,4) NULL",
+    "prix achat produit": "DECIMAL(18,4) NULL",
+    "prix achat H.T.": "DECIMAL(18,4) NULL",
+    "valorisation H.T.": "DECIMAL(18,4) NULL",
+    "valorisation T.T.C.": "DECIMAL(18,4) NULL",
     "id ligne": "NVARCHAR(50) NULL",
 }
 
-_EXISTING_COLUMNS_SQL = "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = ?;"
+_EXISTING_COLUMNS_SQL = (
+    "SELECT COLUMN_NAME, NUMERIC_SCALE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = ?;"
+)
+
+# Colonnes monétaires élargies de DECIMAL(18,2) à DECIMAL(18,4) le 2026-11-23 (valeurs RPOS
+# arrondies silencieusement par SQL Server sur les tables déjà créées en 2 décimales) — ces
+# noms déclenchent un ALTER COLUMN même quand la colonne existe déjà, si son NUMERIC_SCALE
+# actuel est inférieur à 4.
+_DECIMAL4_COLUMNS = {
+    "montant total H.T.", "prix vente", "prix achat T.T.C.", "prix achat produit",
+    "prix achat H.T.", "valorisation H.T.", "valorisation T.T.C.",
+}
 
 
 def _add_missing_columns(conn, table_name_fn, table_unquoted: str, expected_columns: dict) -> None:
     cursor = conn.cursor()
     cursor.execute(_EXISTING_COLUMNS_SQL, (table_unquoted,))
-    existing = {row[0] for row in cursor.fetchall()}
-    missing = {name: decl for name, decl in expected_columns.items() if name not in existing}
-    if not missing:
-        return
+    existing = {row[0]: row[1] for row in cursor.fetchall()}
     table = table_name_fn()
+
+    missing = {name: decl for name, decl in expected_columns.items() if name not in existing}
     for name, decl in missing.items():
         cursor.execute(f"ALTER TABLE {table} ADD [{name}] {decl};")
-    conn.commit()
+
+    to_widen = {
+        name: expected_columns[name]
+        for name in _DECIMAL4_COLUMNS
+        if name in existing and existing[name] is not None and existing[name] < 4
+    }
+    for name, decl in to_widen.items():
+        cursor.execute(f"ALTER TABLE {table} ALTER COLUMN [{name}] {decl};")
+
+    if missing or to_widen:
+        conn.commit()
 
 
 def _ensure_delivery_table_exists(conn) -> None:

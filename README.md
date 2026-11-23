@@ -421,7 +421,7 @@ CREATE TABLE delivery_asten_2026 (
     [validé par]            NVARCHAR(100)   NULL,
     [statut commande]       NVARCHAR(100)   NULL,   -- order_status.display_name
     [quantité totale]       DECIMAL(18,3)   NULL,
-    [montant total H.T.]    DECIMAL(18,2)   NULL,
+    [montant total H.T.]    DECIMAL(18,4)   NULL,
     [fournisseur]           NVARCHAR(255)   NULL,   -- delivery.supplier.name
     [code fournisseur]      NVARCHAR(50)    NULL,   -- delivery.supplier.code
     [n° commande]           NVARCHAR(50)    NULL,   -- delivery.order.reference
@@ -442,12 +442,12 @@ CREATE TABLE delivery_line_asten_2026 (
     [quantité commandée]    DECIMAL(18,3)   NULL,
     [quantité livrée]       DECIMAL(18,3)   NULL,
     [quantité retournée]    DECIMAL(18,3)   NULL,
-    [prix vente]            DECIMAL(18,2)   NULL,
-    [prix achat T.T.C.]     DECIMAL(18,2)   NULL,
-    [prix achat produit]    DECIMAL(18,2)   NULL,
-    [prix achat H.T.]       DECIMAL(18,2)   NULL,
-    [valorisation H.T.]     DECIMAL(18,2)   NULL,
-    [valorisation T.T.C.]   DECIMAL(18,2)   NULL,
+    [prix vente]            DECIMAL(18,4)   NULL,
+    [prix achat T.T.C.]     DECIMAL(18,4)   NULL,
+    [prix achat produit]    DECIMAL(18,4)   NULL,
+    [prix achat H.T.]       DECIMAL(18,4)   NULL,
+    [valorisation H.T.]     DECIMAL(18,4)   NULL,
+    [valorisation T.T.C.]   DECIMAL(18,4)   NULL,
     [id ligne]              NVARCHAR(50)    NOT NULL,  -- id RPOS, clé anti-doublon
     inserted_at             DATETIME2       NOT NULL DEFAULT SYSUTCDATETIME(),
     CONSTRAINT UQ_delivery_line_asten_2026_dedup UNIQUE ([id ligne])

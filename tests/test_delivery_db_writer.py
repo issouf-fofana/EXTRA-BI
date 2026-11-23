@@ -80,7 +80,7 @@ class FakeCursor:
             count = sum(1 for k in self._dedup_keys if k[0] == "delivery_shop" and k[1] == key)
             self._pending_fetchone = (count,)
         elif "INFORMATION_SCHEMA.COLUMNS" in sql:
-            self._pending_fetchall = [(name,) for name in self._existing_columns]
+            self._pending_fetchall = [(name, 4) for name in self._existing_columns]
         elif sql.strip().startswith("ALTER TABLE"):
             self.alter_table_calls.append(sql)
             start = sql.index("[") + 1
