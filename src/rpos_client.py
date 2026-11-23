@@ -239,6 +239,23 @@ def fetch_delivery_page(shop: dict, date_start, date_end, page: int) -> dict:
     }, timeout=DELIVERY_TIMEOUT_S)
 
 
+def _clean_rows(rows: list, path: str) -> list:
+    """Vérifie que tous les éléments de `results` sont bien des objets JSON (observé en
+    conditions réelles le 2026-11-23 sous forte charge concurrente : RPOS renvoie parfois, au
+    milieu d'une page sinon valide, un ou plusieurs éléments non structurés — une simple chaîne —
+    au lieu de l'objet attendu ; le contrôle sur le corps entier dans _rpos_get ne suffit pas car
+    le corps RACINE reste un dict valide, seul un élément de la LISTE results est corrompu).
+
+    Lève une RposError (transitoire, retentée comme un 502/503/504) au lieu de laisser
+    l'appelant planter sur row.get(...) avec une AttributeError opaque. Écarter silencieusement
+    ces lignes au lieu de retenter romprait la réconciliation total==reported_count (comptage
+    RPOS basé sur la page brute, pas sur un sous-ensemble nettoyé), donc on retente plutôt
+    l'appel entier — un retry a de bonnes chances de récupérer une réponse propre."""
+    if any(not isinstance(r, dict) for r in rows):
+        raise RposError(f"{path} a renvoyé {len(rows)} élément(s) dont au moins un non structuré")
+    return rows
+
+
 def fetch_all_deliveries(shop: dict, date_start, date_end, on_page) -> dict:
     """Récupère TOUTES les réceptions de commande (en-têtes) d'un magasin sur une période, en
     paginant via next_page (même modèle que /api/product_line/, confirmé par appel réel le
@@ -250,7 +267,7 @@ def fetch_all_deliveries(shop: dict, date_start, date_end, on_page) -> dict:
         data = fetch_delivery_page(shop, date_start, date_end, page)
         if reported_count is None:
             reported_count = data.get("count")
-        rows = data.get("results", [])
+        rows = _clean_rows(data.get("results", []), "/api/delivery/")
         total += len(rows)
         on_page(rows, reported_count)
         next_page = data.get("next_page")
@@ -289,7 +306,7 @@ def fetch_all_delivery_lines(shop: dict, date_start, date_end, on_page) -> dict:
         data = fetch_delivery_line_page(shop, date_start, date_end, page)
         if reported_count is None:
             reported_count = data.get("count")
-        rows = data.get("results", [])
+        rows = _clean_rows(data.get("results", []), "/api/delivery_line/")
         total += len(rows)
         on_page(rows, reported_count)
         next_page = data.get("next_page")
