@@ -99,14 +99,6 @@ def run_chunk_with_retry(fetch_and_write_fn, shop: dict, chunk_start: datetime, 
             if attempt < max_attempts:
                 print(f"[{shop['shop_reference']}] tranche {chunk_index}, tentative {attempt}/{max_attempts} échouée : {err} — nouvelle tentative", file=sys.stderr)
                 time.sleep(2 * attempt)
-            else:
-                # Diagnostic temporaire (2026-11-23) : affiche la trace complète sur l'échec
-                # définitif pour localiser précisément la ligne fautive derrière
-                # "'str' object has no attribute 'get'" sur le flux delivery, non reproduit
-                # avec le message tronqué seul malgré deux correctifs successifs.
-                import traceback
-                print(f"[{shop['shop_reference']}] tranche {chunk_index} ÉCHEC — trace complète :", file=sys.stderr)
-                traceback.print_exc()
     raise last_err
 
 

@@ -341,7 +341,12 @@ def insert_delivery_rows(shop_reference: str, rows: list) -> int:
             shop = row.get("shop") or {}
             supplier = row.get("supplier") or {}
             order = row.get("order") or {}
-            order_status = row.get("order_status") or {}
+            order_status = row.get("order_status")
+            # order_status est normalement {value, display_name}, mais RPOS le renvoie parfois
+            # comme une simple chaîne directement (confirmé en production le 2026-11-23, cause
+            # de "'str' object has no attribute 'get'" sur tous les magasins) — cf. même
+            # traitement dans delivery_csv_writer.py (_order_status_label).
+            order_status_label = order_status.get("display_name") if isinstance(order_status, dict) else order_status
             delivery_id = _scalar(row.get("id"), max_len=DELIVERY_ID_MAX_LEN)
             params_list.append((
                 shop_reference,
@@ -353,7 +358,7 @@ def insert_delivery_rows(shop_reference: str, rows: list) -> int:
                 row.get("validated"),
                 _scalar(row.get("created_by"), max_len=USER_MAX_LEN),
                 _scalar(row.get("validated_by"), max_len=USER_MAX_LEN),
-                _scalar(order_status.get("display_name"), max_len=STATUS_MAX_LEN),
+                _scalar(order_status_label, max_len=STATUS_MAX_LEN),
                 _numeric(row.get("total_quantity")),
                 _numeric(row.get("total_buying_price_excl_tax_perf")),
                 _scalar(supplier.get("name"), max_len=NAME_MAX_LEN),

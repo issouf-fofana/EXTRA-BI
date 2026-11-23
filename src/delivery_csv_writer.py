@@ -33,11 +33,22 @@ def _format_date(iso_date) -> str:
     return str(iso_date).split(".")[0].replace("T", " ")
 
 
+def _order_status_label(order_status) -> str:
+    """order_status est normalement un objet {value, display_name} (ex: {"value": 5,
+    "display_name": "complète"}), mais RPOS le renvoie parfois comme une simple chaîne (le
+    libellé directement, ex: "complète") — confirmé en production le 2026-11-23, cause de
+    "'str' object has no attribute 'get'" sur TOUS les magasins dès la première page, donc pas
+    un symptôme de surcharge RPOS comme supposé précédemment, mais une variation de format
+    toujours possible pour ce champ précis."""
+    if isinstance(order_status, dict):
+        return order_status.get("display_name")
+    return order_status
+
+
 def _delivery_row_to_cells(row: dict, shop_reference: str) -> list:
     shop = row.get("shop") or {}
     supplier = row.get("supplier") or {}
     order = row.get("order") or {}
-    order_status = row.get("order_status") or {}
     return [
         shop_reference,
         shop.get("name"),
@@ -48,7 +59,7 @@ def _delivery_row_to_cells(row: dict, shop_reference: str) -> list:
         row.get("validated"),
         row.get("created_by"),
         row.get("validated_by"),
-        order_status.get("display_name"),
+        _order_status_label(row.get("order_status")),
         row.get("total_quantity"),
         row.get("total_buying_price_excl_tax_perf"),
         supplier.get("name"),
