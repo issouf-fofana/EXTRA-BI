@@ -22,6 +22,8 @@ from decimal import Decimal, InvalidOperation
 
 from dotenv import load_dotenv
 
+from delivery_csv_writer import _bl_number_from_delivery_name
+
 load_dotenv(os.path.join(os.path.dirname(__file__), "..", ".env"))
 
 _delivery_table_ensured = False
@@ -185,12 +187,12 @@ _DELIVERY_EXPECTED_COLUMNS = {
 
 _DELIVERY_LINE_INSERT_SQL_TEMPLATE = """
 INSERT INTO {table} (
-    [id réception], [EAN], [libellé produit], [département produit],
+    [id réception], [n° bon livraison], [EAN], [libellé produit], [département produit],
     [quantité commandée], [quantité livrée], [quantité retournée], [prix vente],
     [prix achat T.T.C.], [prix achat produit], [prix achat H.T.],
     [valorisation H.T.], [valorisation T.T.C.], [id ligne]
 )
-SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 WHERE NOT EXISTS (
     SELECT 1 FROM {table}
     WHERE [id ligne] = ?
@@ -204,6 +206,7 @@ BEGIN
     CREATE TABLE {table} (
         id                      BIGINT IDENTITY(1,1) PRIMARY KEY,
         [id réception]          NVARCHAR(50)    NOT NULL,
+        [n° bon livraison]      NVARCHAR(50)    NULL,
         [EAN]                   NVARCHAR(50)    NOT NULL,
         [libellé produit]       NVARCHAR(255)   NULL,
         [département produit]  NVARCHAR(255)   NULL,
@@ -225,6 +228,7 @@ END;
 
 _DELIVERY_LINE_EXPECTED_COLUMNS = {
     "id réception": "NVARCHAR(50) NULL",
+    "n° bon livraison": "NVARCHAR(50) NULL",
     "EAN": "NVARCHAR(50) NULL",
     "libellé produit": "NVARCHAR(255) NULL",
     "département produit": "NVARCHAR(255) NULL",
@@ -431,6 +435,8 @@ def insert_delivery_line_rows(shop_reference: str, rows: list) -> int:
         cursor.execute(count_sql, line_ids)
         count_before = cursor.fetchone()[0]
 
+        BL_MAX_LEN = 50
+
         params_list = []
         for row in valid_rows:
             product = row.get("product") or {}
@@ -438,6 +444,7 @@ def insert_delivery_line_rows(shop_reference: str, rows: list) -> int:
             line_id = _scalar(row.get("id"), max_len=LINE_ID_MAX_LEN)
             params_list.append((
                 _scalar(delivery.get("id"), max_len=DELIVERY_ID_MAX_LEN),
+                _scalar(_bl_number_from_delivery_name(delivery.get("name")), max_len=BL_MAX_LEN),
                 _scalar(row.get("ean"), max_len=EAN_MAX_LEN),
                 _scalar(row.get("label_1"), max_len=LABEL_MAX_LEN),
                 _scalar(product.get("department"), max_len=DEPT_MAX_LEN),
@@ -464,8 +471,8 @@ def insert_delivery_line_rows(shop_reference: str, rows: list) -> int:
                 except Exception as row_err:
                     conn.rollback()
                     raise RuntimeError(
-                        f"Insertion DB échouée sur la ligne {i} (id ligne={params[13]!r}, "
-                        f"EAN={params[1]!r}, id réception={params[0]!r}) : {row_err}"
+                        f"Insertion DB échouée sur la ligne {i} (id ligne={params[14]!r}, "
+                        f"EAN={params[2]!r}, id réception={params[0]!r}) : {row_err}"
                     ) from batch_err
 
         cursor.execute(count_sql, line_ids)

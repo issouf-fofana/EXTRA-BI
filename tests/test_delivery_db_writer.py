@@ -98,14 +98,14 @@ class FakeCursor:
 
     def _route_dedup(self, params):
         # delivery : (shop_ref, ..., delivery_id, delivery_id) -> 19 valeurs (18 colonnes + 1 WHERE)
-        # delivery_line : (delivery_id, ..., line_id, line_id) -> 15 valeurs (14 colonnes + 1 WHERE)
+        # delivery_line : (delivery_id, n° BL, ..., line_id, line_id) -> 16 valeurs (15 colonnes + 1 WHERE)
         if len(params) == 19:
             shop_ref, delivery_id = params[0], params[-1]
             id_key = ("delivery_id", delivery_id)
             if id_key not in self._dedup_keys:
                 self._dedup_keys.add(id_key)
                 self._dedup_keys.add(("delivery_shop", shop_ref, delivery_id))
-        elif len(params) == 15:
+        elif len(params) == 16:
             line_id = params[-1]
             id_key = ("line", line_id)
             if id_key not in self._dedup_keys:

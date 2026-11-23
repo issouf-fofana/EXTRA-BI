@@ -435,6 +435,7 @@ CREATE TABLE delivery_asten_2026 (
 CREATE TABLE delivery_line_asten_2026 (
     id                      BIGINT IDENTITY(1,1) PRIMARY KEY,
     [id réception]          NVARCHAR(50)    NOT NULL,  -- référence delivery_asten_2026.[id réception]
+    [n° bon livraison]      NVARCHAR(50)    NULL,  -- lisible, extrait de delivery.name (RPOS ne l'expose pas séparément ici)
     [EAN]                   NVARCHAR(50)    NOT NULL,
     [libellé produit]       NVARCHAR(255)   NULL,
     [département produit]  NVARCHAR(255)   NULL,

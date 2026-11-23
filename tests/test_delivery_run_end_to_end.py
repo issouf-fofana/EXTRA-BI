@@ -86,7 +86,7 @@ class TestDeliveryRunEndToEnd(unittest.TestCase):
                         line_content = f.read()
                     self.assertGreaterEqual(line_content.count("EAN0"), 1)
                     self.assertGreaterEqual(line_content.count("EAN4"), 1)
-                    self.assertEqual(line_content.count("id réception;EAN"), 1)
+                    self.assertEqual(line_content.count("id réception;n° bon livraison;EAN"), 1)
 
                     self.assertIsNotNone(sync_state.get_last_synced_until("035"))
         finally:

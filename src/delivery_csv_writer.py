@@ -11,6 +11,7 @@ src/diag_delivery_fields.py) : delivery.shop/supplier/order sont des objets imbr
 """
 import csv
 import os
+import re
 
 DELIVERY_HEADER = [
     "numéro magasin", "nom magasin", "n° bon livraison", "nom réception", "date",
@@ -20,11 +21,25 @@ DELIVERY_HEADER = [
 ]
 
 DELIVERY_LINE_HEADER = [
-    "id réception", "EAN", "libellé produit", "département produit",
+    "id réception", "n° bon livraison", "EAN", "libellé produit", "département produit",
     "quantité commandée", "quantité livrée", "quantité retournée", "prix vente",
     "prix achat T.T.C.", "prix achat produit", "prix achat H.T.",
     "valorisation H.T.", "valorisation T.T.C.", "id ligne",
 ]
+
+# delivery_line.delivery ne contient que {id, name, date} (confirmé par appel réel le
+# 2026-11-23) — PAS de delivery_number séparé comme sur /api/delivery/. Le numéro de BL est
+# noyé dans name (ex: "Réception (B.L. : 1200124158)"), format constant observé sur plusieurs
+# magasins/réceptions. Extrait pour affichage lisible dans delivery_line_asten_2026, demandé par
+# l'utilisateur le 2026-11-23 (l'UUID [id réception] seul n'est pas exploitable visuellement).
+_BL_NUMBER_RE = re.compile(r"B\.L\.\s*:\s*(\S+)\)?")
+
+
+def _bl_number_from_delivery_name(name) -> str:
+    if not name:
+        return None
+    match = _BL_NUMBER_RE.search(name)
+    return match.group(1).rstrip(")") if match else None
 
 
 def _format_date(iso_date) -> str:
@@ -76,6 +91,7 @@ def _delivery_line_row_to_cells(row: dict) -> list:
     delivery = row.get("delivery") or {}
     return [
         delivery.get("id"),
+        _bl_number_from_delivery_name(delivery.get("name")),
         row.get("ean"),
         row.get("label_1"),
         product.get("department"),
