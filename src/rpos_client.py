@@ -56,7 +56,20 @@ def _rpos_get(shop: dict, path: str, params: dict, timeout: float = TIMEOUT_S) -
             if resp.status_code in TRANSIENT_STATUS_CODES:
                 raise RposError(f"RPOS {resp.status_code} sur {path} (tentative {attempt})")
             resp.raise_for_status()
-            return resp.json()
+            body = resp.json()
+            if not isinstance(body, dict):
+                # Observé en conditions réelles le 2026-11-23 sous forte charge (36 magasins en
+                # synchro simultanée) : RPOS répond parfois 200 avec un corps JSON valide mais non
+                # structuré (une simple chaîne, ex: message de throttling/erreur serveur) au lieu
+                # du {count, results, next_page, ...} attendu. Sans ce contrôle, l'appelant
+                # plantait sur data.get(...) ("'str' object has no attribute 'get'"), masquant la
+                # vraie cause (surcharge RPOS) derrière une erreur de type. Traité comme une
+                # erreur transitoire, retentée comme un 502/503/504.
+                raise RposError(
+                    f"RPOS a renvoyé un corps inattendu (type {type(body).__name__}) sur {path} "
+                    f"(tentative {attempt})"
+                )
+            return body
         except (requests.exceptions.ConnectionError, requests.exceptions.Timeout, RposError) as err:
             last_err = err
             if attempt < MAX_RETRIES:
