@@ -247,6 +247,37 @@ python src/run_delivery.py backfill 90
 python src/run_delivery.py sync --shops 035,110
 ```
 
+## Commandes fournisseur (`run_supplier_order.py`)
+
+En plus des ventes, du stock et des réceptions, `src/run_supplier_order.py` synchronise les
+commandes fournisseur RPOS (`/api/supplier_order/` + `/api/supplier_order_line/`). Même surface
+CLI que `run.py`/`run_stock.py`/`run_delivery.py`, mêmes `shops.json`/`.env`, mais :
+
+- **Deux entités liées, deux CSV et deux tables SQL séparés** (même principe que
+  delivery/delivery_line) : `/api/supplier_order/` donne l'en-tête d'une commande (n°, date,
+  statut, fournisseur...), `/api/supplier_order_line/` donne chaque article commandé, lié à son
+  en-tête via `[id commande]`.
+- Fichiers nommés `{code_magasin}_commandes-fournisseur_{horodatage}.csv` (en-têtes) et
+  `{code_magasin}_commandes-fournisseur-lignes_{horodatage}.csv` (articles).
+- **État de synchro séparé** : `data/sync_state_supplier_order.json`.
+- Emails préfixés `[rpos-supplier-order-extractor]`.
+- Mêmes magasins en parallèle (`SUPPLIER_ORDER_SYNC_WORKERS = 10`) et verrou anti-chevauchement
+  (prefix `"supplier_order"`, distinct de `"sales"`/`"stock"`/`"delivery"` sur le même magasin).
+- `/api/supplier_order_line/` ignore silencieusement le filtre `date_0`/`date_1` (confirmé par
+  appel réel le 2026-11-24, même piège que `delivery_line`) — filtré sur
+  `created_at_0`/`created_at_1` à la place.
+- Ni `supplier_order` ni `supplier_order_line` n'ont de champ `shop` dans la réponse RPOS
+  (contrairement à `delivery.shop`) — le numéro magasin vient de la requête elle-même
+  (`shop_reference` connu de l'appelant), même situation que `stock_move`.
+
+```bash
+python src/run_supplier_order.py sync
+python src/run_supplier_order.py sync --date 16-11-2026
+python src/run_supplier_order.py sync --from 01-11-2026 --to 05-11-2026
+python src/run_supplier_order.py backfill 90
+python src/run_supplier_order.py sync --shops 035,110
+```
+
 ## Écriture directe en base SQL Server (en plus du CSV)
 
 `src/run.py`, `src/run_stock.py` **et** `src/run_delivery.py` peuvent insérer chaque ligne
@@ -451,6 +482,59 @@ CREATE TABLE delivery_line_asten_2026 (
     [id ligne]              NVARCHAR(50)    NOT NULL,  -- id RPOS, clé anti-doublon
     inserted_at             DATETIME2       NOT NULL DEFAULT SYSUTCDATETIME(),
     CONSTRAINT UQ_delivery_line_asten_2026_dedup UNIQUE ([id ligne])
+);
+```
+
+### Commandes fournisseur (`run_supplier_order.py`)
+
+**Deux tables séparées**, miroir exact des deux entités RPOS liées, même principe que
+delivery/delivery_line. `supplier_order_line_asten_2026.[id commande]` référence
+`supplier_order_asten_2026.[id commande]` — jointure applicative, pas une FK SQL stricte.
+
+```bash
+# Dans .env, en plus de la config ventes/stock/réceptions déjà vue plus haut
+DB_SUPPLIER_ORDER_TABLE="supplier_order_asten_2026"
+DB_SUPPLIER_ORDER_LINE_TABLE="supplier_order_line_asten_2026"
+```
+
+```sql
+CREATE TABLE supplier_order_asten_2026 (
+    id                        BIGINT IDENTITY(1,1) PRIMARY KEY,
+    [numéro magasin]          NVARCHAR(20)    NOT NULL,  -- pas de champ shop dans la réponse RPOS, vient de la requête
+    [n° commande]             NVARCHAR(50)    NULL,   -- reference
+    [référence externe]       NVARCHAR(255)   NULL,   -- external_reference
+    [date]                    DATETIME2       NULL,
+    [date validation]         DATETIME2       NULL,   -- validation_date
+    [date livraison prévue]   DATETIME2       NULL,   -- delivery_date
+    [statut]                  NVARCHAR(100)   NULL,   -- status_display
+    [créé par]                NVARCHAR(100)   NULL,   -- created_by
+    [validé par]              NVARCHAR(100)   NULL,   -- validated_by
+    [fournisseur]             NVARCHAR(255)   NULL,   -- supplier.name
+    [code fournisseur]        NVARCHAR(50)    NULL,   -- supplier.code
+    [id commande]             NVARCHAR(50)    NOT NULL,  -- id RPOS, clé anti-doublon
+    inserted_at               DATETIME2       NOT NULL DEFAULT SYSUTCDATETIME(),
+    CONSTRAINT UQ_supplier_order_asten_2026_dedup UNIQUE ([id commande])
+);
+
+CREATE TABLE supplier_order_line_asten_2026 (
+    id                              BIGINT IDENTITY(1,1) PRIMARY KEY,
+    [id commande]                   NVARCHAR(50)    NOT NULL,  -- référence supplier_order_asten_2026.[id commande]
+    [n° commande]                   NVARCHAR(50)    NULL,   -- order.reference
+    [EAN]                           NVARCHAR(50)    NOT NULL,
+    [libellé produit]               NVARCHAR(255)   NULL,   -- label_1
+    [livré]                         BIT             NULL,   -- is_delivered
+    [quantité commandée]            DECIMAL(18,3)   NULL,   -- quantity
+    [quantité livrée]                DECIMAL(18,3)   NULL,   -- delivered_quantity
+    [quantité restant à livrer]     DECIMAL(18,3)   NULL,   -- quantity_to_be_delivered
+    [prix vente]                    DECIMAL(18,4)   NULL,   -- selling_price
+    [prix achat T.T.C.]             DECIMAL(18,4)   NULL,   -- buying_price_incl_tax
+    [prix achat produit]            DECIMAL(18,4)   NULL,   -- product_buying_price
+    [prix achat H.T.]               DECIMAL(18,4)   NULL,   -- buying_price_excl_tax
+    [valorisation H.T.]             DECIMAL(18,4)   NULL,   -- valorisation
+    [valorisation T.T.C.]           DECIMAL(18,4)   NULL,   -- valorisation_incl_tax
+    [id ligne]                      NVARCHAR(50)    NOT NULL,  -- id RPOS, clé anti-doublon
+    inserted_at                     DATETIME2       NOT NULL DEFAULT SYSUTCDATETIME(),
+    CONSTRAINT UQ_supplier_order_line_asten_2026_dedup UNIQUE ([id ligne])
 );
 ```
 

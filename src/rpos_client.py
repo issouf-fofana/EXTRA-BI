@@ -314,3 +314,81 @@ def fetch_all_delivery_lines(shop: dict, date_start, date_end, on_page) -> dict:
             break
         page = next_page
     return {"total": total, "reported_count": reported_count}
+
+
+SUPPLIER_ORDER_PAGE_SIZE = 250
+
+
+def fetch_supplier_order_page(shop: dict, date_start, date_end, page: int) -> dict:
+    """Récupère une seule page de commandes fournisseur (en-têtes) pour un magasin/période
+    donnés. Filtre correctement sur date_0/date_1 (confirmé par appel réel le 2026-11-24,
+    magasin 035 — contrairement à /api/supplier_order_line/, cf. fetch_supplier_order_line_page).
+    shop["shop_id"] doit être l'UUID RPOS (voir resolve_shop_id), jamais le code magasin humain.
+    """
+    fmt = lambda d: d.strftime("%Y-%m-%dT%H:%M:%S")
+    return _rpos_get(shop, "/api/supplier_order/", {
+        "shop": shop["shop_id"],
+        "date_0": fmt(date_start),
+        "date_1": fmt(date_end),
+        "page": page,
+        "page_size": SUPPLIER_ORDER_PAGE_SIZE,
+    }, timeout=DELIVERY_TIMEOUT_S)
+
+
+def fetch_all_supplier_orders(shop: dict, date_start, date_end, on_page) -> dict:
+    """Récupère TOUTES les commandes fournisseur (en-têtes) d'un magasin sur une période, en
+    paginant via next_page (même modèle que /api/delivery/)."""
+    page = 1
+    total = 0
+    reported_count = None
+    while True:
+        data = fetch_supplier_order_page(shop, date_start, date_end, page)
+        if reported_count is None:
+            reported_count = data.get("count")
+        rows = _clean_rows(data.get("results", []), "/api/supplier_order/")
+        total += len(rows)
+        on_page(rows, reported_count)
+        next_page = data.get("next_page")
+        if not next_page:
+            break
+        page = next_page
+    return {"total": total, "reported_count": reported_count}
+
+
+def fetch_supplier_order_line_page(shop: dict, date_start, date_end, page: int) -> dict:
+    """Récupère une seule page de lignes d'article commandées pour un magasin/période donnés.
+
+    IMPORTANT (confirmé par appel réel le 2026-11-24, magasin 035) : /api/supplier_order_line/
+    IGNORE silencieusement le filtre date_0/date_1 (count quasi identique filtré/non filtré :
+    258138 vs 258139) — il faut filtrer sur created_at_0/created_at_1 à la place (count cohérent
+    avec une fenêtre d'un jour : 2814), même piège que /api/delivery_line/.
+    shop["shop_id"] doit être l'UUID RPOS (voir resolve_shop_id), jamais le code magasin humain.
+    """
+    fmt = lambda d: d.strftime("%Y-%m-%dT%H:%M:%S")
+    return _rpos_get(shop, "/api/supplier_order_line/", {
+        "shop": shop["shop_id"],
+        "created_at_0": fmt(date_start),
+        "created_at_1": fmt(date_end),
+        "page": page,
+        "page_size": SUPPLIER_ORDER_PAGE_SIZE,
+    }, timeout=DELIVERY_TIMEOUT_S)
+
+
+def fetch_all_supplier_order_lines(shop: dict, date_start, date_end, on_page) -> dict:
+    """Récupère TOUTES les lignes d'article commandées d'un magasin sur une période, en paginant
+    via next_page (même modèle que /api/delivery_line/)."""
+    page = 1
+    total = 0
+    reported_count = None
+    while True:
+        data = fetch_supplier_order_line_page(shop, date_start, date_end, page)
+        if reported_count is None:
+            reported_count = data.get("count")
+        rows = _clean_rows(data.get("results", []), "/api/supplier_order_line/")
+        total += len(rows)
+        on_page(rows, reported_count)
+        next_page = data.get("next_page")
+        if not next_page:
+            break
+        page = next_page
+    return {"total": total, "reported_count": reported_count}
