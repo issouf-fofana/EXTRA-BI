@@ -254,6 +254,62 @@ _EXISTING_COLUMNS_SQL = (
     "SELECT COLUMN_NAME, NUMERIC_SCALE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = ?;"
 )
 
+# Migration automatique (même principe que delivery_db_writer._DELIVERY_LINE_LEGACY_RENAMES,
+# commit 1a9d59b) : ces tables avaient déjà été créées une fois avec l'ancien schéma français
+# AVANT le renommage du 2026-11-24 (confirmé en production : "numéro magasin" NOT NULL encore
+# présente, provoquant un INSERT échoué puisque le nouveau code n'alimente plus cette colonne).
+# {ancien nom -> nouveau nom}, exécuté une seule fois par _rename_legacy_columns avant
+# _add_missing_columns, pour ne jamais perdre les données déjà en base (sp_rename, pas
+# DROP+CREATE) — la contrainte NOT NULL suit la colonne renommée automatiquement.
+_SUPPLIER_ORDER_LEGACY_RENAMES = {
+    "numéro magasin": "ShopReference",
+    "n° commande": "OrderNum",
+    "référence externe": "ExternalRef",
+    "date": "OrderDate",
+    "date validation": "ValidationDate",
+    "date livraison prévue": "DeliveryDate",
+    "statut": "Status",
+    "créé par": "CreatedBy",
+    "validé par": "ValidatedBy",
+    "fournisseur": "SupplierNam",
+    "code fournisseur": "SupplierCod",
+    "id commande": "InstanceId",
+}
+
+_SUPPLIER_ORDER_LINE_LEGACY_RENAMES = {
+    "id ligne": "InstanceId",
+    "livré": "IsDelivered",
+    "quantité livrée": "DeliveredQu",
+    "quantité restant à livrer": "QuantityToB",
+    "valorisation H.T.": "Valorisation",
+    "valorisation T.T.C.": "ValorisationI",
+    "EAN": "EAN",
+    "libellé produit": "ProductLabe",
+    "prix achat T.T.C.": "BuyingPrice",
+    "prix achat produit": "ProductBuyi",
+    "quantité commandée": "Quantity",
+    "prix achat H.T.": "BuyingPriceI",
+    "prix vente": "SellingPrice",
+    "n° commande": "OrderRefere",
+}
+
+
+def _rename_legacy_columns(conn, table_unquoted: str, existing: dict, renames: dict) -> bool:
+    """Renomme in place (sp_rename, préserve les données) les colonnes de l'ancien schéma
+    français vers le nouveau, seulement si l'ancienne existe ET que la nouvelle n'existe pas
+    déjà (idempotent)."""
+    cursor = conn.cursor()
+    renamed_any = False
+    for old_name, new_name in renames.items():
+        if old_name == new_name:
+            continue
+        if old_name in existing and new_name not in existing:
+            cursor.execute(f"EXEC sp_rename '{table_unquoted}.[{old_name}]', '{new_name}', 'COLUMN';")
+            renamed_any = True
+    if renamed_any:
+        conn.commit()
+    return renamed_any
+
 
 def _add_missing_columns(conn, table_name_fn, table_unquoted: str, expected_columns: dict) -> None:
     cursor = conn.cursor()
@@ -280,6 +336,11 @@ def _ensure_supplier_order_table_exists(conn) -> None:
     cursor = conn.cursor()
     cursor.execute(sql)
     conn.commit()
+
+    cursor.execute(_EXISTING_COLUMNS_SQL, (table_unquoted,))
+    existing = {row[0]: row[1] for row in cursor.fetchall()}
+    _rename_legacy_columns(conn, table_unquoted, existing, _SUPPLIER_ORDER_LEGACY_RENAMES)
+
     _add_missing_columns(conn, _supplier_order_table_name, table_unquoted, _SUPPLIER_ORDER_EXPECTED_COLUMNS)
     _supplier_order_table_ensured = True
 
@@ -295,6 +356,10 @@ def _ensure_supplier_order_line_table_exists(conn) -> None:
     cursor = conn.cursor()
     cursor.execute(sql)
     conn.commit()
+
+    cursor.execute(_EXISTING_COLUMNS_SQL, (table_unquoted,))
+    existing = {row[0]: row[1] for row in cursor.fetchall()}
+    _rename_legacy_columns(conn, table_unquoted, existing, _SUPPLIER_ORDER_LINE_LEGACY_RENAMES)
     _add_missing_columns(
         conn, _supplier_order_line_table_name, table_unquoted, _SUPPLIER_ORDER_LINE_EXPECTED_COLUMNS
     )

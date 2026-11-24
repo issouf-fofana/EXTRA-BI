@@ -47,6 +47,7 @@ class FakeCursor:
         self.executed = []
         self.executemany_calls = []
         self.alter_table_calls = []
+        self.rename_calls = []
         self.fast_executemany = False
         self._fail_on_executemany = fail_on_executemany
         self._fail_row_index = fail_row_index
@@ -75,6 +76,14 @@ class FakeCursor:
             self._pending_fetchone = (count,)
         elif "INFORMATION_SCHEMA.COLUMNS" in sql:
             self._pending_fetchall = [(name, 4) for name in self._existing_columns]
+        elif sql.strip().startswith("EXEC sp_rename"):
+            self.rename_calls.append(sql)
+            start = sql.index(".[") + 2
+            end = sql.index("]", start)
+            old_name = sql[start:end]
+            new_name = sql.split("', '")[1]
+            self._existing_columns.discard(old_name)
+            self._existing_columns.add(new_name)
         elif sql.strip().startswith("ALTER TABLE"):
             self.alter_table_calls.append(sql)
             start = sql.index("[") + 1
@@ -320,6 +329,59 @@ class TestInsertSupplierOrderLineRows(unittest.TestCase):
                 supplier_order_db_writer.insert_supplier_order_line_rows("035", make_supplier_order_line_rows(3))
         self.assertIn("ligne 1", str(ctx.exception))
         self.assertIn("line-1", str(ctx.exception))
+
+
+class TestLegacyColumnRename(unittest.TestCase):
+    """Migration automatique le 2026-11-24 : ces tables avaient déjà été créées une fois en
+    prod avec l'ancien schéma français (confirmé par erreur réelle : INSERT échoué sur
+    "numéro magasin" NOT NULL encore présente, non alimentée par le nouveau code) — doivent être
+    renommées en place (sp_rename, préserve les données), sans intervention manuelle en SSMS."""
+
+    def setUp(self):
+        supplier_order_db_writer._supplier_order_table_ensured = False
+        supplier_order_db_writer._supplier_order_line_table_ensured = False
+
+    def test_legacy_supplier_order_table_gets_columns_renamed(self):
+        legacy_columns = {
+            "numéro magasin", "n° commande", "référence externe", "date", "date validation",
+            "date livraison prévue", "statut", "créé par", "validé par", "fournisseur",
+            "code fournisseur", "id commande",
+        }
+        fake_conn = FakeConnection(existing_columns=legacy_columns)
+        with mock.patch.object(supplier_order_db_writer, "_connection", return_value=fake_conn):
+            supplier_order_db_writer.insert_supplier_order_rows("035", make_supplier_order_rows(1))
+
+        renames = fake_conn.cursor_obj.rename_calls
+        self.assertEqual(len(renames), 12)
+        renamed_text = " ".join(renames)
+        self.assertIn("[numéro magasin]", renamed_text)
+        self.assertIn("ShopReference", renamed_text)
+        self.assertIn("[id commande]", renamed_text)
+        self.assertIn("InstanceId", renamed_text)
+
+    def test_legacy_supplier_order_line_table_gets_columns_renamed(self):
+        legacy_columns = {
+            "id commande", "n° commande", "EAN", "libellé produit", "livré",
+            "quantité commandée", "quantité livrée", "quantité restant à livrer", "prix vente",
+            "prix achat T.T.C.", "prix achat produit", "prix achat H.T.",
+            "valorisation H.T.", "valorisation T.T.C.", "id ligne",
+        }
+        fake_conn = FakeConnection(existing_columns=legacy_columns)
+        with mock.patch.object(supplier_order_db_writer, "_connection", return_value=fake_conn):
+            supplier_order_db_writer.insert_supplier_order_line_rows("035", make_supplier_order_line_rows(1))
+
+        renames = fake_conn.cursor_obj.rename_calls
+        renamed_text = " ".join(renames)
+        self.assertIn("[id ligne]", renamed_text)
+        self.assertIn("InstanceId", renamed_text)
+        self.assertIn("[livré]", renamed_text)
+        self.assertIn("IsDelivered", renamed_text)
+
+    def test_already_migrated_tables_are_not_renamed_again(self):
+        fake_conn = FakeConnection()
+        with mock.patch.object(supplier_order_db_writer, "_connection", return_value=fake_conn):
+            supplier_order_db_writer.insert_supplier_order_rows("035", make_supplier_order_rows(1))
+        self.assertEqual(fake_conn.cursor_obj.rename_calls, [])
 
 
 if __name__ == "__main__":
