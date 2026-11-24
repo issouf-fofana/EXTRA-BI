@@ -46,6 +46,7 @@ class FakeCursor:
         self.executed = []
         self.executemany_calls = []
         self.alter_table_calls = []
+        self.rename_calls = []
         self.fast_executemany = False
         self._rows_by_key = {}
         self._fail_on_executemany = fail_on_executemany
@@ -62,6 +63,10 @@ class FakeCursor:
             "ProductLabe", "SupplierNam", "SupplierCod", "BuyingPrice", "ProductSelli",
             "Quantity", "CreatedAt", "UpdatedAt", "StockMove", "ShopReference",
         }
+        # L'en-tête [id réception]/[n° bon livraison] est partagée avec delivery_asten_2026
+        # (pas une colonne de delivery_line) — gardée ci-dessus par défaut pour ne pas casser les
+        # tests existants sur la table d'en-tête, SANS affecter les tests dédiés à la migration
+        # (qui passent leur propre existing_columns, cf. TestLegacyColumnRename ci-dessous).
         self._dedup_keys = set()
         # {delivery_id -> (fournisseur, code fournisseur)} alimenté par insert_delivery_rows,
         # lu par le lookup fournisseur côté insert_delivery_line_rows (même FakeConnection
@@ -86,6 +91,14 @@ class FakeCursor:
             self._pending_fetchone = (count,)
         elif "INFORMATION_SCHEMA.COLUMNS" in sql:
             self._pending_fetchall = [(name, 4) for name in self._existing_columns]
+        elif sql.strip().startswith("EXEC sp_rename"):
+            self.rename_calls.append(sql)
+            start = sql.index(".[") + 2
+            end = sql.index("]", start)
+            old_name = sql[start:end]
+            new_name = sql.split("', '")[1]
+            self._existing_columns.discard(old_name)
+            self._existing_columns.add(new_name)
         elif sql.strip().startswith("ALTER TABLE"):
             self.alter_table_calls.append(sql)
             start = sql.index("[") + 1
@@ -344,6 +357,46 @@ class TestInsertDeliveryLineRows(unittest.TestCase):
                 delivery_db_writer.insert_delivery_line_rows("035", make_delivery_line_rows(3))
         self.assertIn("ligne 1", str(ctx.exception))
         self.assertIn("line-1", str(ctx.exception))
+
+
+class TestLegacyColumnRename(unittest.TestCase):
+    """Migration automatique le 2026-11-24 : une table delivery_line_asten_2026 déjà créée
+    avec l'ancien schéma français doit être renommée en place (sp_rename, préserve les données),
+    sans intervention manuelle en SSMS."""
+
+    def setUp(self):
+        delivery_db_writer._delivery_table_ensured = False
+        delivery_db_writer._delivery_line_table_ensured = False
+
+    def test_legacy_table_gets_columns_renamed_not_recreated(self):
+        legacy_columns = {
+            "id réception", "n° bon livraison", "EAN", "libellé produit",
+            "département produit", "quantité commandée", "quantité livrée",
+            "quantité retournée", "prix vente", "prix achat T.T.C.", "prix achat produit",
+            "prix achat H.T.", "valorisation H.T.", "valorisation T.T.C.", "id ligne",
+        }
+        fake_conn = FakeConnection(existing_columns=legacy_columns)
+        with mock.patch.object(delivery_db_writer, "_connection", return_value=fake_conn):
+            delivery_db_writer.insert_delivery_line_rows("035", make_delivery_line_rows(1))
+
+        renames = fake_conn.cursor_obj.rename_calls
+        self.assertEqual(len(renames), 7)
+        renamed_text = " ".join(renames)
+        self.assertIn("[id réception]", renamed_text)
+        self.assertIn("InstanceId", renamed_text)
+        self.assertIn("[n° bon livraison]", renamed_text)
+        self.assertIn("DeliveryNum", renamed_text)
+
+    def test_already_migrated_table_is_not_renamed_again(self):
+        new_columns = {
+            "InstanceId", "DeliveryNum", "DeliveryDate", "OrderRefere", "ProductEAN",
+            "ProductLabe", "SupplierNam", "SupplierCod", "BuyingPrice", "ProductSelli",
+            "Quantity", "CreatedAt", "UpdatedAt", "StockMove", "ShopReference",
+        }
+        fake_conn = FakeConnection(existing_columns=new_columns)
+        with mock.patch.object(delivery_db_writer, "_connection", return_value=fake_conn):
+            delivery_db_writer.insert_delivery_line_rows("035", make_delivery_line_rows(1))
+        self.assertEqual(fake_conn.cursor_obj.rename_calls, [])
 
 
 if __name__ == "__main__":

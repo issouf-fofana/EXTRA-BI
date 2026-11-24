@@ -267,6 +267,39 @@ _DECIMAL4_COLUMNS = {
 }
 
 
+# Migration automatique du schéma delivery_line_asten_2026 (ancien schéma français -> nouveau
+# schéma anglais/PascalCase, décidé le 2026-11-24, cf. commit 143b7fb) : {ancien nom -> nouveau
+# nom}. Exécutée une seule fois par _rename_legacy_delivery_line_columns, avant
+# _add_missing_columns, pour que les données déjà en base ne soient jamais perdues (sp_rename
+# préserve le contenu, contrairement à DROP+CREATE). Les colonnes de l'ancien schéma sans
+# équivalent (département produit, quantité commandée, etc.) restent en base telles quelles,
+# ni renommées ni supprimées — le nouveau code ne les alimente simplement plus.
+_DELIVERY_LINE_LEGACY_RENAMES = {
+    "id réception": "InstanceId",
+    "n° bon livraison": "DeliveryNum",
+    "EAN": "ProductEAN",
+    "libellé produit": "ProductLabe",
+    "prix achat T.T.C.": "BuyingPrice",
+    "prix vente": "ProductSelli",
+    "quantité livrée": "Quantity",
+}
+
+
+def _rename_legacy_columns(conn, table_unquoted: str, existing: dict, renames: dict) -> bool:
+    """Renomme in place (sp_rename, préserve les données) les colonnes de l'ancien schéma vers
+    le nouveau, seulement si l'ancienne existe ET que la nouvelle n'existe pas déjà (idempotent :
+    sans effet sur une table déjà migrée ou déjà créée directement avec le nouveau schéma)."""
+    cursor = conn.cursor()
+    renamed_any = False
+    for old_name, new_name in renames.items():
+        if old_name in existing and new_name not in existing:
+            cursor.execute(f"EXEC sp_rename '{table_unquoted}.[{old_name}]', '{new_name}', 'COLUMN';")
+            renamed_any = True
+    if renamed_any:
+        conn.commit()
+    return renamed_any
+
+
 def _add_missing_columns(conn, table_name_fn, table_unquoted: str, expected_columns: dict) -> None:
     cursor = conn.cursor()
     cursor.execute(_EXISTING_COLUMNS_SQL, (table_unquoted,))
@@ -311,6 +344,11 @@ def _ensure_delivery_line_table_exists(conn) -> None:
     cursor = conn.cursor()
     cursor.execute(sql)
     conn.commit()
+
+    cursor.execute(_EXISTING_COLUMNS_SQL, (table_unquoted,))
+    existing = {row[0]: row[1] for row in cursor.fetchall()}
+    _rename_legacy_columns(conn, table_unquoted, existing, _DELIVERY_LINE_LEGACY_RENAMES)
+
     _add_missing_columns(conn, _delivery_line_table_name, table_unquoted, _DELIVERY_LINE_EXPECTED_COLUMNS)
     _delivery_line_table_ensured = True
 
