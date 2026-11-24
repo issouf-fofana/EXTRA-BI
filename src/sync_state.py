@@ -75,7 +75,7 @@ def _write_state(state: dict) -> None:
     # Écriture atomique : on écrit dans un fichier temporaire puis on le renomme à la place du
     # fichier final (os.replace est atomique sur Linux et Windows). Évite qu'une écriture
     # interrompue (crash, kill) laisse le fichier final tronqué/invalide.
-    tmp_path = STATE_FILE + f".tmp{os.getpid()}"
+    tmp_path = STATE_FILE + f".tmp{os.getpid()}_{threading.get_ident()}"
     with open(tmp_path, "w", encoding="utf-8") as f:
         json.dump(state, f, indent=2)
     os.replace(tmp_path, STATE_FILE)
