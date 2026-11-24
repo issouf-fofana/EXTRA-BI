@@ -184,18 +184,27 @@ _DELIVERY_EXPECTED_COLUMNS = {
 }
 
 # --- Table delivery_line_asten_2026 (lignes d'article reçues) ----------------------------
+# Schéma renommé en anglais le 2026-11-24 (demande explicite de l'utilisateur, format imposé
+# par capture d'écran SSMS) : InstanceId/DeliveryNum/DeliveryDate/OrderRefere/ProductEAN/
+# ProductLabe/SupplierNam/SupplierCod/BuyingPrice/ProductSelli/Quantity/CreatedAt/UpdatedAt/
+# StockMove/ShopReference. OrderRefere reste NULL (delivery_line.delivery ne contient pas
+# order, seul delivery.order existe côté en-tête — confirmé 2026-11-23). SupplierNam/SupplierCod
+# ne sont pas non plus dans delivery_line.delivery (seulement id/name/date) : résolus par un
+# lookup sur delivery_asten_2026 (déjà inséré avant les lignes dans la même tranche, cf.
+# run_delivery.py::_fetch_and_write). CreatedAt/UpdatedAt = row.get("created_at")/row.get(
+# "updated_at") si RPOS les renvoie un jour, NULL sinon (pas confirmés présents à ce jour).
+# StockMove reste NULL (réservé à un futur lien vers les mouvements de stock).
 
 _DELIVERY_LINE_INSERT_SQL_TEMPLATE = """
 INSERT INTO {table} (
-    [id réception], [n° bon livraison], [EAN], [libellé produit], [département produit],
-    [quantité commandée], [quantité livrée], [quantité retournée], [prix vente],
-    [prix achat T.T.C.], [prix achat produit], [prix achat H.T.],
-    [valorisation H.T.], [valorisation T.T.C.], [id ligne]
+    [InstanceId], [DeliveryNum], [DeliveryDate], [OrderRefere], [ProductEAN], [ProductLabe],
+    [SupplierNam], [SupplierCod], [BuyingPrice], [ProductSelli], [Quantity],
+    [CreatedAt], [UpdatedAt], [StockMove], [ShopReference]
 )
 SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 WHERE NOT EXISTS (
     SELECT 1 FROM {table}
-    WHERE [id ligne] = ?
+    WHERE [InstanceId] = ?
 );
 """
 
@@ -204,44 +213,44 @@ _DELIVERY_LINE_CREATE_TABLE_SQL_TEMPLATE = """
 IF OBJECT_ID(N'dbo.{table_unquoted}', N'U') IS NULL
 BEGIN
     CREATE TABLE {table} (
-        id                      BIGINT IDENTITY(1,1) PRIMARY KEY,
-        [id réception]          NVARCHAR(50)    NOT NULL,
-        [n° bon livraison]      NVARCHAR(50)    NULL,
-        [EAN]                   NVARCHAR(50)    NOT NULL,
-        [libellé produit]       NVARCHAR(255)   NULL,
-        [département produit]  NVARCHAR(255)   NULL,
-        [quantité commandée]    DECIMAL(18,3)   NULL,
-        [quantité livrée]       DECIMAL(18,3)   NULL,
-        [quantité retournée]    DECIMAL(18,3)   NULL,
-        [prix vente]            DECIMAL(18,4)   NULL,
-        [prix achat T.T.C.]     DECIMAL(18,4)   NULL,
-        [prix achat produit]    DECIMAL(18,4)   NULL,
-        [prix achat H.T.]       DECIMAL(18,4)   NULL,
-        [valorisation H.T.]     DECIMAL(18,4)   NULL,
-        [valorisation T.T.C.]   DECIMAL(18,4)   NULL,
-        [id ligne]              NVARCHAR(50)    NOT NULL,
-        inserted_at             DATETIME2       NOT NULL DEFAULT SYSUTCDATETIME(),
-        CONSTRAINT UQ_{table_unquoted}_dedup UNIQUE ([id ligne])
+        id                  BIGINT IDENTITY(1,1) PRIMARY KEY,
+        [InstanceId]        NVARCHAR(50)    NOT NULL,
+        [DeliveryNum]       NVARCHAR(50)    NULL,
+        [DeliveryDate]      DATETIME2       NULL,
+        [OrderRefere]       NVARCHAR(50)    NULL,
+        [ProductEAN]        NVARCHAR(50)    NOT NULL,
+        [ProductLabe]       NVARCHAR(255)   NULL,
+        [SupplierNam]       NVARCHAR(255)   NULL,
+        [SupplierCod]       NVARCHAR(50)    NULL,
+        [BuyingPrice]       DECIMAL(18,4)   NULL,
+        [ProductSelli]      DECIMAL(18,4)   NULL,
+        [Quantity]          DECIMAL(18,3)   NULL,
+        [CreatedAt]         DATETIME2       NULL,
+        [UpdatedAt]         DATETIME2       NULL,
+        [StockMove]         NVARCHAR(50)    NULL,
+        [ShopReference]     NVARCHAR(20)    NULL,
+        inserted_at         DATETIME2       NOT NULL DEFAULT SYSUTCDATETIME(),
+        CONSTRAINT UQ_{table_unquoted}_dedup UNIQUE ([InstanceId])
     );
 END;
 """
 
 _DELIVERY_LINE_EXPECTED_COLUMNS = {
-    "id réception": "NVARCHAR(50) NULL",
-    "n° bon livraison": "NVARCHAR(50) NULL",
-    "EAN": "NVARCHAR(50) NULL",
-    "libellé produit": "NVARCHAR(255) NULL",
-    "département produit": "NVARCHAR(255) NULL",
-    "quantité commandée": "DECIMAL(18,3) NULL",
-    "quantité livrée": "DECIMAL(18,3) NULL",
-    "quantité retournée": "DECIMAL(18,3) NULL",
-    "prix vente": "DECIMAL(18,4) NULL",
-    "prix achat T.T.C.": "DECIMAL(18,4) NULL",
-    "prix achat produit": "DECIMAL(18,4) NULL",
-    "prix achat H.T.": "DECIMAL(18,4) NULL",
-    "valorisation H.T.": "DECIMAL(18,4) NULL",
-    "valorisation T.T.C.": "DECIMAL(18,4) NULL",
-    "id ligne": "NVARCHAR(50) NULL",
+    "InstanceId": "NVARCHAR(50) NULL",
+    "DeliveryNum": "NVARCHAR(50) NULL",
+    "DeliveryDate": "DATETIME2 NULL",
+    "OrderRefere": "NVARCHAR(50) NULL",
+    "ProductEAN": "NVARCHAR(50) NULL",
+    "ProductLabe": "NVARCHAR(255) NULL",
+    "SupplierNam": "NVARCHAR(255) NULL",
+    "SupplierCod": "NVARCHAR(50) NULL",
+    "BuyingPrice": "DECIMAL(18,4) NULL",
+    "ProductSelli": "DECIMAL(18,4) NULL",
+    "Quantity": "DECIMAL(18,3) NULL",
+    "CreatedAt": "DATETIME2 NULL",
+    "UpdatedAt": "DATETIME2 NULL",
+    "StockMove": "NVARCHAR(50) NULL",
+    "ShopReference": "NVARCHAR(20) NULL",
 }
 
 _EXISTING_COLUMNS_SQL = (
@@ -420,14 +429,26 @@ def insert_delivery_rows(shop_reference: str, rows: list) -> int:
         conn.close()
 
 
+def _lookup_suppliers_by_delivery_id(conn, delivery_ids: list) -> dict:
+    """Résout {id réception -> (fournisseur, code fournisseur)} via delivery_asten_2026 — le
+    dict delivery_line.delivery ne contient que id/name/date, jamais supplier (confirmé le
+    2026-11-23), donc le fournisseur de la ligne ne peut venir que de sa réception parente,
+    déjà insérée en base avant l'appel (cf. run_delivery.py::_fetch_and_write, ordre fixe)."""
+    unique_ids = sorted({d for d in delivery_ids if d})
+    if not unique_ids:
+        return {}
+    table = _delivery_table_name()
+    placeholders = ", ".join("?" for _ in unique_ids)
+    sql = f"SELECT [id réception], [fournisseur], [code fournisseur] FROM {table} WHERE [id réception] IN ({placeholders});"
+    cursor = conn.cursor()
+    cursor.execute(sql, unique_ids)
+    return {row[0]: (row[1], row[2]) for row in cursor.fetchall()}
+
+
 def insert_delivery_line_rows(shop_reference: str, rows: list) -> int:
     """Insère les lignes d'article reçues (dicts bruts RPOS /api/delivery_line/) pour un
     magasin donné, dans une seule transaction. Retourne le nombre de lignes effectivement
-    insérées (hors doublons et hors lignes sans id/ean/delivery parent).
-
-    shop_reference n'est pas une colonne de cette table (pas de magasin direct sur une ligne
-    d'article — seulement sur sa réception parente), gardé en paramètre uniquement pour
-    cohérence d'appel avec insert_delivery_rows/insert_rows des autres flux ; pas utilisé ici."""
+    insérées (hors doublons et hors lignes sans id/ean/delivery parent)."""
     valid_rows, _skipped_invalid = _split_valid_delivery_line_rows(rows)
     if not valid_rows:
         return 0
@@ -446,38 +467,43 @@ def insert_delivery_line_rows(shop_reference: str, rows: list) -> int:
         DELIVERY_ID_MAX_LEN = 50
         EAN_MAX_LEN = 50
         LABEL_MAX_LEN = 250
-        DEPT_MAX_LEN = 250
+        NAME_MAX_LEN = 250
+        SUPPLIER_CODE_MAX_LEN = 50
         LINE_ID_MAX_LEN = 50
+        BL_MAX_LEN = 50
 
         line_ids = [_scalar(row.get("id"), max_len=LINE_ID_MAX_LEN) for row in valid_rows]
         placeholders = ", ".join("?" for _ in line_ids)
-        count_sql = f"SELECT COUNT(*) FROM {table} WHERE [id ligne] IN ({placeholders});"
+        count_sql = f"SELECT COUNT(*) FROM {table} WHERE [InstanceId] IN ({placeholders});"
         cursor.execute(count_sql, line_ids)
         count_before = cursor.fetchone()[0]
 
-        BL_MAX_LEN = 50
+        suppliers_by_delivery_id = _lookup_suppliers_by_delivery_id(
+            conn, [(row.get("delivery") or {}).get("id") for row in valid_rows]
+        )
 
         params_list = []
         for row in valid_rows:
-            product = row.get("product") or {}
             delivery = row.get("delivery") or {}
+            delivery_id = delivery.get("id")
+            supplier_name, supplier_code = suppliers_by_delivery_id.get(delivery_id, (None, None))
             line_id = _scalar(row.get("id"), max_len=LINE_ID_MAX_LEN)
             params_list.append((
-                _scalar(delivery.get("id"), max_len=DELIVERY_ID_MAX_LEN),
+                line_id,
                 _scalar(_bl_number_from_delivery_name(delivery.get("name")), max_len=BL_MAX_LEN),
+                _format_date(delivery.get("date")),
+                None,  # OrderRefere : pas de order dans delivery_line.delivery (confirmé 2026-11-23)
                 _scalar(row.get("ean"), max_len=EAN_MAX_LEN),
                 _scalar(row.get("label_1"), max_len=LABEL_MAX_LEN),
-                _scalar(product.get("department"), max_len=DEPT_MAX_LEN),
-                _numeric(row.get("ordered_quantity")),
-                _numeric(row.get("quantity")),
-                _numeric(row.get("returned_quantity")),
-                _numeric(row.get("selling_price")),
+                _scalar(supplier_name, max_len=NAME_MAX_LEN),
+                _scalar(supplier_code, max_len=SUPPLIER_CODE_MAX_LEN),
                 _numeric(row.get("buying_price_incl_tax")),
-                _numeric(row.get("product_buying_price")),
-                _numeric(row.get("buying_price_excl_tax")),
-                _numeric(row.get("valorisation")),
-                _numeric(row.get("valorisation_incl_tax")),
-                line_id,
+                _numeric(row.get("selling_price")),
+                _numeric(row.get("quantity")),
+                _format_date(row.get("created_at")),
+                _format_date(row.get("updated_at")),
+                None,  # StockMove : réservé, pas encore rempli
+                shop_reference,
                 line_id,
             ))
         try:
@@ -491,8 +517,8 @@ def insert_delivery_line_rows(shop_reference: str, rows: list) -> int:
                 except Exception as row_err:
                     conn.rollback()
                     raise RuntimeError(
-                        f"Insertion DB échouée sur la ligne {i} (id ligne={params[14]!r}, "
-                        f"EAN={params[2]!r}, id réception={params[0]!r}) : {row_err}"
+                        f"Insertion DB échouée sur la ligne {i} (InstanceId={params[0]!r}, "
+                        f"EAN={params[4]!r}) : {row_err}"
                     ) from batch_err
 
         cursor.execute(count_sql, line_ids)

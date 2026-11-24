@@ -33,11 +33,8 @@ def make_delivery_line_rows(n: int, delivery_id: str = "delivery-0") -> list:
     return [
         {
             "id": f"line-{i}", "ean": f"EAN{i}", "label_1": f"ARTICLE {i}",
-            "product": {"department": "DECO ET ACCESS DIVERS"},
-            "ordered_quantity": 0.0, "quantity": "64.000", "returned_quantity": -64.0,
+            "quantity": "64.000",
             "selling_price": "1000.00", "buying_price_incl_tax": "675.00",
-            "product_buying_price": "572.00", "buying_price_excl_tax": "572.00",
-            "valorisation": "36608", "valorisation_incl_tax": "43200",
             "delivery": {"id": delivery_id, "name": "Réception", "date": "2026-11-05T00:00:00"},
         }
         for i in range(n)
@@ -61,17 +58,25 @@ class FakeCursor:
             "date validation", "validé", "créé par", "validé par", "statut commande",
             "quantité totale", "montant total H.T.", "fournisseur", "code fournisseur",
             "n° commande", "nom commande", "date commande", "id réception",
-            "id réception", "EAN", "libellé produit", "département produit",
-            "quantité commandée", "quantité livrée", "quantité retournée", "prix vente",
-            "prix achat T.T.C.", "prix achat produit", "prix achat H.T.",
-            "valorisation H.T.", "valorisation T.T.C.", "id ligne",
+            "InstanceId", "DeliveryNum", "DeliveryDate", "OrderRefere", "ProductEAN",
+            "ProductLabe", "SupplierNam", "SupplierCod", "BuyingPrice", "ProductSelli",
+            "Quantity", "CreatedAt", "UpdatedAt", "StockMove", "ShopReference",
         }
         self._dedup_keys = set()
+        # {delivery_id -> (fournisseur, code fournisseur)} alimenté par insert_delivery_rows,
+        # lu par le lookup fournisseur côté insert_delivery_line_rows (même FakeConnection
+        # réutilisée entre les deux appels dans les tests qui le nécessitent).
+        self._suppliers_by_delivery_id = {}
 
     def execute(self, sql, params=None):
         self.executed.append((sql, params))
-        if "SELECT COUNT" in sql and "IN (" in sql:
-            # Compte par liste d'[id ligne] (delivery_line)
+        if "SELECT [id réception], [fournisseur]" in sql:
+            self._pending_fetchall = [
+                (did, *self._suppliers_by_delivery_id[did])
+                for did in params if did in self._suppliers_by_delivery_id
+            ]
+        elif "SELECT COUNT" in sql and "IN (" in sql:
+            # Compte par liste d'[InstanceId] (delivery_line)
             count = sum(1 for k in params if ("line", k) in self._dedup_keys)
             self._pending_fetchone = (count,)
         elif "SELECT COUNT" in sql:
@@ -98,13 +103,14 @@ class FakeCursor:
 
     def _route_dedup(self, params):
         # delivery : (shop_ref, ..., delivery_id, delivery_id) -> 19 valeurs (18 colonnes + 1 WHERE)
-        # delivery_line : (delivery_id, n° BL, ..., line_id, line_id) -> 16 valeurs (15 colonnes + 1 WHERE)
+        # delivery_line : (line_id, n° BL, ..., shop_ref, line_id) -> 16 valeurs (15 colonnes + 1 WHERE)
         if len(params) == 19:
             shop_ref, delivery_id = params[0], params[-1]
             id_key = ("delivery_id", delivery_id)
             if id_key not in self._dedup_keys:
                 self._dedup_keys.add(id_key)
                 self._dedup_keys.add(("delivery_shop", shop_ref, delivery_id))
+                self._suppliers_by_delivery_id[delivery_id] = (params[12], params[13])
         elif len(params) == 16:
             line_id = params[-1]
             id_key = ("line", line_id)
@@ -282,9 +288,10 @@ class TestInsertDeliveryLineRows(unittest.TestCase):
             delivery_db_writer.insert_delivery_line_rows("035", make_delivery_line_rows(2))
         sql, params_list = fake_conn.cursor_obj.executemany_calls[0]
         self.assertIn("WHERE NOT EXISTS", sql)
-        self.assertIn("[id ligne] = ?", sql)
+        self.assertIn("[InstanceId] = ?", sql)
         self.assertEqual(params_list[0][-1], "line-0")
-        self.assertEqual(params_list[0][0], "delivery-0")  # jointure vers delivery_asten_2026
+        self.assertEqual(params_list[0][0], "line-0")  # InstanceId
+        self.assertEqual(params_list[0][14], "035")  # ShopReference
 
     def test_commits_once_all_rows_succeed(self):
         fake_conn = FakeConnection()
@@ -292,6 +299,17 @@ class TestInsertDeliveryLineRows(unittest.TestCase):
             delivery_db_writer.insert_delivery_line_rows("035", make_delivery_line_rows(3))
         self.assertTrue(fake_conn.committed)
         self.assertFalse(fake_conn.rolled_back)
+
+    def test_supplier_propagated_from_parent_delivery(self):
+        """SupplierNam/SupplierCod ne sont pas dans delivery_line.delivery (seulement id/name/
+        date) — résolus par lookup sur delivery_asten_2026, déjà insérée avant les lignes."""
+        fake_conn = FakeConnection()
+        with mock.patch.object(delivery_db_writer, "_connection", return_value=fake_conn):
+            delivery_db_writer.insert_delivery_rows("035", make_delivery_rows(1))
+            delivery_db_writer.insert_delivery_line_rows("035", make_delivery_line_rows(1, delivery_id="delivery-0"))
+        sql, params_list = fake_conn.cursor_obj.executemany_calls[-1]
+        self.assertEqual(params_list[0][6], "TERRA-CONSULTING")  # SupplierNam
+        self.assertEqual(params_list[0][7], "123196")  # SupplierCod
 
     def test_returns_count_based_on_before_after(self):
         fake_conn = FakeConnection()
