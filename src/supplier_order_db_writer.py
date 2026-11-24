@@ -119,118 +119,135 @@ def _numeric(value):
 
 
 # --- Table supplier_order_asten_2026 (en-têtes de commande) ------------------------------
+# Schéma renommé en anglais le 2026-11-24 (demande explicite de l'utilisateur, même format
+# PascalCase que delivery_line_asten_2026, commit 143b7fb) : InstanceId/OrderNum/ExternalRef/
+# OrderDate/ValidationDate/DeliveryDate/Status/CreatedBy/ValidatedBy/SupplierNam/SupplierCod/
+# ShopReference.
 
 _SUPPLIER_ORDER_INSERT_SQL_TEMPLATE = """
 INSERT INTO {table} (
-    [numéro magasin], [n° commande], [référence externe], [date], [date validation],
-    [date livraison prévue], [statut], [créé par], [validé par], [fournisseur],
-    [code fournisseur], [id commande]
+    [InstanceId], [OrderNum], [ExternalRef], [OrderDate], [ValidationDate], [DeliveryDate],
+    [Status], [CreatedBy], [ValidatedBy], [SupplierNam], [SupplierCod], [ShopReference]
 )
 SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 WHERE NOT EXISTS (
     SELECT 1 FROM {table}
-    WHERE [id commande] = ?
+    WHERE [InstanceId] = ?
 );
 """
 
-_SUPPLIER_ORDER_COUNT_SQL_TEMPLATE = "SELECT COUNT(*) FROM {table} WHERE [numéro magasin] = ?;"
+_SUPPLIER_ORDER_COUNT_SQL_TEMPLATE = "SELECT COUNT(*) FROM {table} WHERE [ShopReference] = ?;"
 
 _SUPPLIER_ORDER_CREATE_TABLE_SQL_TEMPLATE = """
 IF OBJECT_ID(N'dbo.{table_unquoted}', N'U') IS NULL
 BEGIN
     CREATE TABLE {table} (
-        id                        BIGINT IDENTITY(1,1) PRIMARY KEY,
-        [numéro magasin]          NVARCHAR(20)    NOT NULL,
-        [n° commande]             NVARCHAR(50)    NULL,
-        [référence externe]       NVARCHAR(255)   NULL,
-        [date]                    DATETIME2       NULL,
-        [date validation]         DATETIME2       NULL,
-        [date livraison prévue]   DATETIME2       NULL,
-        [statut]                  NVARCHAR(100)   NULL,
-        [créé par]                NVARCHAR(100)   NULL,
-        [validé par]              NVARCHAR(100)   NULL,
-        [fournisseur]             NVARCHAR(255)   NULL,
-        [code fournisseur]        NVARCHAR(50)    NULL,
-        [id commande]             NVARCHAR(50)    NOT NULL,
-        inserted_at               DATETIME2       NOT NULL DEFAULT SYSUTCDATETIME(),
-        CONSTRAINT UQ_{table_unquoted}_dedup UNIQUE ([id commande])
+        id                  BIGINT IDENTITY(1,1) PRIMARY KEY,
+        [InstanceId]        NVARCHAR(50)    NOT NULL,
+        [OrderNum]          NVARCHAR(50)    NULL,
+        [ExternalRef]       NVARCHAR(255)   NULL,
+        [OrderDate]         DATETIME2       NULL,
+        [ValidationDate]    DATETIME2       NULL,
+        [DeliveryDate]      DATETIME2       NULL,
+        [Status]            NVARCHAR(100)   NULL,
+        [CreatedBy]         NVARCHAR(100)   NULL,
+        [ValidatedBy]       NVARCHAR(100)   NULL,
+        [SupplierNam]       NVARCHAR(255)   NULL,
+        [SupplierCod]       NVARCHAR(50)    NULL,
+        [ShopReference]     NVARCHAR(20)    NULL,
+        inserted_at         DATETIME2       NOT NULL DEFAULT SYSUTCDATETIME(),
+        CONSTRAINT UQ_{table_unquoted}_dedup UNIQUE ([InstanceId])
     );
 END;
 """
 
 _SUPPLIER_ORDER_EXPECTED_COLUMNS = {
-    "numéro magasin": "NVARCHAR(20) NULL",
-    "n° commande": "NVARCHAR(50) NULL",
-    "référence externe": "NVARCHAR(255) NULL",
-    "date": "DATETIME2 NULL",
-    "date validation": "DATETIME2 NULL",
-    "date livraison prévue": "DATETIME2 NULL",
-    "statut": "NVARCHAR(100) NULL",
-    "créé par": "NVARCHAR(100) NULL",
-    "validé par": "NVARCHAR(100) NULL",
-    "fournisseur": "NVARCHAR(255) NULL",
-    "code fournisseur": "NVARCHAR(50) NULL",
-    "id commande": "NVARCHAR(50) NULL",
+    "InstanceId": "NVARCHAR(50) NULL",
+    "OrderNum": "NVARCHAR(50) NULL",
+    "ExternalRef": "NVARCHAR(255) NULL",
+    "OrderDate": "DATETIME2 NULL",
+    "ValidationDate": "DATETIME2 NULL",
+    "DeliveryDate": "DATETIME2 NULL",
+    "Status": "NVARCHAR(100) NULL",
+    "CreatedBy": "NVARCHAR(100) NULL",
+    "ValidatedBy": "NVARCHAR(100) NULL",
+    "SupplierNam": "NVARCHAR(255) NULL",
+    "SupplierCod": "NVARCHAR(50) NULL",
+    "ShopReference": "NVARCHAR(20) NULL",
 }
 
 # --- Table supplier_order_line_asten_2026 (lignes d'article commandées) ------------------
+# Schéma renommé en anglais le 2026-11-24 (capture SSMS fournie par l'utilisateur) :
+# InstanceId/IsDelivered/DeliveredQu/QuantityToB/Valorisation/ValorisationI/EAN/BuyingPrice/
+# ProductBuyi/Quantity/OrderingUni/ProductOrd/BuyingPriceI/SellingPrice/SupplierRefe/
+# OrderRefere/CreatedAt/UpdatedAt, plus ProductLabe (label_1, demandé en plus de la capture).
 
 _SUPPLIER_ORDER_LINE_INSERT_SQL_TEMPLATE = """
 INSERT INTO {table} (
-    [id commande], [n° commande], [EAN], [libellé produit], [livré],
-    [quantité commandée], [quantité livrée], [quantité restant à livrer], [prix vente],
-    [prix achat T.T.C.], [prix achat produit], [prix achat H.T.],
-    [valorisation H.T.], [valorisation T.T.C.], [id ligne]
+    [InstanceId], [IsDelivered], [DeliveredQu], [QuantityToB], [Valorisation], [ValorisationI],
+    [EAN], [ProductLabe], [BuyingPrice], [ProductBuyi], [Quantity], [OrderingUni], [ProductOrd],
+    [BuyingPriceI], [SellingPrice], [SupplierRefe], [OrderRefere], [CreatedAt], [UpdatedAt]
 )
-SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 WHERE NOT EXISTS (
     SELECT 1 FROM {table}
-    WHERE [id ligne] = ?
+    WHERE [InstanceId] = ?
 );
 """
+# 19 colonnes listées -> 19 "?" dans SELECT + 1 "?" pour le WHERE = 20 placeholders au total,
+# matchés par les 20 valeurs construites dans params_list (insert_supplier_order_line_rows) :
+# le compte "?" dans SELECT ci-dessus est correct (19), le 20e "?" est celui du WHERE NOT EXISTS.
 
 _SUPPLIER_ORDER_LINE_CREATE_TABLE_SQL_TEMPLATE = """
 IF OBJECT_ID(N'dbo.{table_unquoted}', N'U') IS NULL
 BEGIN
     CREATE TABLE {table} (
-        id                              BIGINT IDENTITY(1,1) PRIMARY KEY,
-        [id commande]                   NVARCHAR(50)    NOT NULL,
-        [n° commande]                   NVARCHAR(50)    NULL,
-        [EAN]                           NVARCHAR(50)    NOT NULL,
-        [libellé produit]               NVARCHAR(255)   NULL,
-        [livré]                         BIT             NULL,
-        [quantité commandée]            DECIMAL(18,3)   NULL,
-        [quantité livrée]                DECIMAL(18,3)   NULL,
-        [quantité restant à livrer]     DECIMAL(18,3)   NULL,
-        [prix vente]                    DECIMAL(18,4)   NULL,
-        [prix achat T.T.C.]             DECIMAL(18,4)   NULL,
-        [prix achat produit]            DECIMAL(18,4)   NULL,
-        [prix achat H.T.]               DECIMAL(18,4)   NULL,
-        [valorisation H.T.]             DECIMAL(18,4)   NULL,
-        [valorisation T.T.C.]           DECIMAL(18,4)   NULL,
-        [id ligne]                      NVARCHAR(50)    NOT NULL,
-        inserted_at                     DATETIME2       NOT NULL DEFAULT SYSUTCDATETIME(),
-        CONSTRAINT UQ_{table_unquoted}_dedup UNIQUE ([id ligne])
+        id                  BIGINT IDENTITY(1,1) PRIMARY KEY,
+        [InstanceId]        NVARCHAR(50)    NOT NULL,
+        [IsDelivered]       BIT             NULL,
+        [DeliveredQu]       DECIMAL(18,3)   NULL,
+        [QuantityToB]       DECIMAL(18,3)   NULL,
+        [Valorisation]      DECIMAL(18,4)   NULL,
+        [ValorisationI]     DECIMAL(18,4)   NULL,
+        [EAN]               NVARCHAR(50)    NOT NULL,
+        [ProductLabe]       NVARCHAR(255)   NULL,
+        [BuyingPrice]       DECIMAL(18,4)   NULL,
+        [ProductBuyi]       DECIMAL(18,4)   NULL,
+        [Quantity]          DECIMAL(18,3)   NULL,
+        [OrderingUni]       NVARCHAR(50)    NULL,
+        [ProductOrd]        NVARCHAR(50)    NULL,
+        [BuyingPriceI]      DECIMAL(18,4)   NULL,
+        [SellingPrice]      DECIMAL(18,4)   NULL,
+        [SupplierRefe]      NVARCHAR(50)    NULL,
+        [OrderRefere]       NVARCHAR(50)    NULL,
+        [CreatedAt]         DATETIME2       NULL,
+        [UpdatedAt]         DATETIME2       NULL,
+        inserted_at         DATETIME2       NOT NULL DEFAULT SYSUTCDATETIME(),
+        CONSTRAINT UQ_{table_unquoted}_dedup UNIQUE ([InstanceId])
     );
 END;
 """
 
 _SUPPLIER_ORDER_LINE_EXPECTED_COLUMNS = {
-    "id commande": "NVARCHAR(50) NULL",
-    "n° commande": "NVARCHAR(50) NULL",
+    "InstanceId": "NVARCHAR(50) NULL",
+    "IsDelivered": "BIT NULL",
+    "DeliveredQu": "DECIMAL(18,3) NULL",
+    "QuantityToB": "DECIMAL(18,3) NULL",
+    "Valorisation": "DECIMAL(18,4) NULL",
+    "ValorisationI": "DECIMAL(18,4) NULL",
     "EAN": "NVARCHAR(50) NULL",
-    "libellé produit": "NVARCHAR(255) NULL",
-    "livré": "BIT NULL",
-    "quantité commandée": "DECIMAL(18,3) NULL",
-    "quantité livrée": "DECIMAL(18,3) NULL",
-    "quantité restant à livrer": "DECIMAL(18,3) NULL",
-    "prix vente": "DECIMAL(18,4) NULL",
-    "prix achat T.T.C.": "DECIMAL(18,4) NULL",
-    "prix achat produit": "DECIMAL(18,4) NULL",
-    "prix achat H.T.": "DECIMAL(18,4) NULL",
-    "valorisation H.T.": "DECIMAL(18,4) NULL",
-    "valorisation T.T.C.": "DECIMAL(18,4) NULL",
-    "id ligne": "NVARCHAR(50) NULL",
+    "ProductLabe": "NVARCHAR(255) NULL",
+    "BuyingPrice": "DECIMAL(18,4) NULL",
+    "ProductBuyi": "DECIMAL(18,4) NULL",
+    "Quantity": "DECIMAL(18,3) NULL",
+    "OrderingUni": "NVARCHAR(50) NULL",
+    "ProductOrd": "NVARCHAR(50) NULL",
+    "BuyingPriceI": "DECIMAL(18,4) NULL",
+    "SellingPrice": "DECIMAL(18,4) NULL",
+    "SupplierRefe": "NVARCHAR(50) NULL",
+    "OrderRefere": "NVARCHAR(50) NULL",
+    "CreatedAt": "DATETIME2 NULL",
+    "UpdatedAt": "DATETIME2 NULL",
 }
 
 _EXISTING_COLUMNS_SQL = (
@@ -343,7 +360,7 @@ def insert_supplier_order_rows(shop_reference: str, rows: list) -> int:
             supplier = row.get("supplier") or {}
             order_id = _scalar(row.get("id"), max_len=ORDER_ID_MAX_LEN)
             params_list.append((
-                shop_reference,
+                order_id,
                 _scalar(row.get("reference"), max_len=REF_MAX_LEN),
                 _scalar(row.get("external_reference"), max_len=EXT_REF_MAX_LEN),
                 _format_date(row.get("date")),
@@ -354,7 +371,7 @@ def insert_supplier_order_rows(shop_reference: str, rows: list) -> int:
                 _scalar(row.get("validated_by"), max_len=USER_MAX_LEN),
                 _scalar(supplier.get("name"), max_len=SUPPLIER_NAME_MAX_LEN),
                 _scalar(supplier.get("code"), max_len=SUPPLIER_CODE_MAX_LEN),
-                order_id,
+                shop_reference,
                 order_id,
             ))
         try:
@@ -368,8 +385,8 @@ def insert_supplier_order_rows(shop_reference: str, rows: list) -> int:
                 except Exception as row_err:
                     conn.rollback()
                     raise RuntimeError(
-                        f"Insertion DB échouée sur la ligne {i} (id commande={params[11]!r}, "
-                        f"n° commande={params[1]!r}, date={params[3]!r}) : {row_err}"
+                        f"Insertion DB échouée sur la ligne {i} (InstanceId={params[0]!r}, "
+                        f"OrderNum={params[1]!r}, OrderDate={params[3]!r}) : {row_err}"
                     ) from batch_err
 
         cursor.execute(count_sql, (shop_reference,))
@@ -407,15 +424,16 @@ def insert_supplier_order_line_rows(shop_reference: str, rows: list) -> int:
         except AttributeError:
             pass
 
-        ORDER_ID_MAX_LEN = 50
         REF_MAX_LEN = 50
         EAN_MAX_LEN = 50
         LABEL_MAX_LEN = 250
+        UNIT_MAX_LEN = 50
+        SUPPLIER_REF_MAX_LEN = 50
         LINE_ID_MAX_LEN = 50
 
         line_ids = [_scalar(row.get("id"), max_len=LINE_ID_MAX_LEN) for row in valid_rows]
         placeholders = ", ".join("?" for _ in line_ids)
-        count_sql = f"SELECT COUNT(*) FROM {table} WHERE [id ligne] IN ({placeholders});"
+        count_sql = f"SELECT COUNT(*) FROM {table} WHERE [InstanceId] IN ({placeholders});"
         cursor.execute(count_sql, line_ids)
         count_before = cursor.fetchone()[0]
 
@@ -424,21 +442,25 @@ def insert_supplier_order_line_rows(shop_reference: str, rows: list) -> int:
             order = row.get("order") or {}
             line_id = _scalar(row.get("id"), max_len=LINE_ID_MAX_LEN)
             params_list.append((
-                _scalar(order.get("id"), max_len=ORDER_ID_MAX_LEN),
-                _scalar(order.get("reference"), max_len=REF_MAX_LEN),
-                _scalar(row.get("ean"), max_len=EAN_MAX_LEN),
-                _scalar(row.get("label_1"), max_len=LABEL_MAX_LEN),
+                line_id,
                 row.get("is_delivered"),
-                _numeric(row.get("quantity")),
                 _numeric(row.get("delivered_quantity")),
                 _numeric(row.get("quantity_to_be_delivered")),
-                _numeric(row.get("selling_price")),
-                _numeric(row.get("buying_price_incl_tax")),
-                _numeric(row.get("product_buying_price")),
-                _numeric(row.get("buying_price_excl_tax")),
                 _numeric(row.get("valorisation")),
                 _numeric(row.get("valorisation_incl_tax")),
-                line_id,
+                _scalar(row.get("ean"), max_len=EAN_MAX_LEN),
+                _scalar(row.get("label_1"), max_len=LABEL_MAX_LEN),
+                _numeric(row.get("buying_price_incl_tax")),
+                _numeric(row.get("product_buying_price")),
+                _numeric(row.get("quantity")),
+                _scalar(row.get("ordering_unit"), max_len=UNIT_MAX_LEN),
+                _scalar(row.get("product_ordering_unit"), max_len=UNIT_MAX_LEN),
+                _numeric(row.get("buying_price_excl_tax")),
+                _numeric(row.get("selling_price")),
+                _scalar(row.get("supplier_reference"), max_len=SUPPLIER_REF_MAX_LEN),
+                _scalar(order.get("reference"), max_len=REF_MAX_LEN),
+                _format_date(row.get("created_at")),
+                _format_date(row.get("updated_at")),
                 line_id,
             ))
         try:
@@ -452,8 +474,8 @@ def insert_supplier_order_line_rows(shop_reference: str, rows: list) -> int:
                 except Exception as row_err:
                     conn.rollback()
                     raise RuntimeError(
-                        f"Insertion DB échouée sur la ligne {i} (id ligne={params[14]!r}, "
-                        f"EAN={params[2]!r}, id commande={params[0]!r}) : {row_err}"
+                        f"Insertion DB échouée sur la ligne {i} (InstanceId={params[0]!r}, "
+                        f"EAN={params[6]!r}) : {row_err}"
                     ) from batch_err
 
         cursor.execute(count_sql, line_ids)

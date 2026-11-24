@@ -33,6 +33,9 @@ def make_supplier_order_line_rows(n: int, order_id: str = "order-0") -> list:
             "selling_price": "1000.00", "buying_price_incl_tax": "675.00",
             "product_buying_price": "572.00", "buying_price_excl_tax": "572.00",
             "valorisation": "36608", "valorisation_incl_tax": "43200",
+            "ordering_unit": "carton", "product_ordering_unit": "piece",
+            "supplier_reference": "100528693", "created_at": "2026-11-24T10:00:00",
+            "updated_at": "2026-11-24T10:05:00",
             "order": {"id": order_id, "reference": "CMD0"},
         }
         for i in range(n)
@@ -51,13 +54,13 @@ class FakeCursor:
         self._pending_fetchone = None
         self._pending_fetchall = None
         self._existing_columns = existing_columns if existing_columns is not None else {
-            "numéro magasin", "n° commande", "référence externe", "date", "date validation",
-            "date livraison prévue", "statut", "créé par", "validé par", "fournisseur",
-            "code fournisseur", "id commande",
-            "id commande", "EAN", "libellé produit", "livré", "quantité commandée",
-            "quantité livrée", "quantité restant à livrer", "prix vente", "prix achat T.T.C.",
-            "prix achat produit", "prix achat H.T.", "valorisation H.T.", "valorisation T.T.C.",
-            "id ligne",
+            "InstanceId", "OrderNum", "ExternalRef", "OrderDate", "ValidationDate",
+            "DeliveryDate", "Status", "CreatedBy", "ValidatedBy", "SupplierNam",
+            "SupplierCod", "ShopReference",
+            "IsDelivered", "DeliveredQu", "QuantityToB", "Valorisation", "ValorisationI",
+            "EAN", "ProductLabe", "BuyingPrice", "ProductBuyi", "Quantity", "OrderingUni",
+            "ProductOrd", "BuyingPriceI", "SellingPrice", "SupplierRefe", "OrderRefere",
+            "CreatedAt", "UpdatedAt",
         }
         self._dedup_keys = set()
 
@@ -88,15 +91,15 @@ class FakeCursor:
         self._route_dedup(params)
 
     def _route_dedup(self, params):
-        # supplier_order : (shop_ref, ..., order_id, order_id) -> 13 valeurs (12 colonnes + 1 WHERE)
-        # supplier_order_line : (order_id, n° commande, ..., line_id, line_id) -> 16 valeurs (15 colonnes + 1 WHERE)
+        # supplier_order : (order_id, ..., shop_ref, order_id) -> 13 valeurs (12 colonnes + 1 WHERE)
+        # supplier_order_line : (line_id, ..., line_id) -> 20 valeurs (19 colonnes + 1 WHERE)
         if len(params) == 13:
-            shop_ref, order_id = params[0], params[-1]
+            order_id, shop_ref = params[0], params[-2]
             id_key = ("order_id", order_id)
             if id_key not in self._dedup_keys:
                 self._dedup_keys.add(id_key)
                 self._dedup_keys.add(("order_shop", shop_ref, order_id))
-        elif len(params) == 16:
+        elif len(params) == 20:
             line_id = params[-1]
             id_key = ("line", line_id)
             if id_key not in self._dedup_keys:
@@ -194,8 +197,9 @@ class TestInsertSupplierOrderRows(unittest.TestCase):
             supplier_order_db_writer.insert_supplier_order_rows("035", make_supplier_order_rows(2))
         sql, params_list = fake_conn.cursor_obj.executemany_calls[0]
         self.assertIn("WHERE NOT EXISTS", sql)
-        self.assertIn("[id commande] = ?", sql)
+        self.assertIn("[InstanceId] = ?", sql)
         self.assertEqual(params_list[0][-1], "order-0")
+        self.assertEqual(params_list[0][0], "order-0")
 
     def test_commits_once_all_rows_succeed(self):
         fake_conn = FakeConnection()
@@ -248,16 +252,15 @@ class TestInsertSupplierOrderRows(unittest.TestCase):
 
     def test_preexisting_table_missing_column_gets_added(self):
         existing = {
-            "n° commande", "référence externe", "date", "date validation",
-            "date livraison prévue", "statut", "créé par", "validé par", "fournisseur",
-            "code fournisseur", "id commande",
-        }  # numéro magasin manque
+            "OrderNum", "ExternalRef", "OrderDate", "ValidationDate", "DeliveryDate",
+            "Status", "CreatedBy", "ValidatedBy", "SupplierNam", "SupplierCod", "InstanceId",
+        }  # ShopReference manque
         fake_conn = FakeConnection(existing_columns=existing)
         with mock.patch.object(supplier_order_db_writer, "_connection", return_value=fake_conn):
             supplier_order_db_writer.insert_supplier_order_rows("035", make_supplier_order_rows(1))
         alter_statements = fake_conn.cursor_obj.alter_table_calls
         self.assertEqual(len(alter_statements), 1)
-        self.assertIn("numéro magasin", alter_statements[0])
+        self.assertIn("ShopReference", alter_statements[0])
         self.assertIn("NULL", alter_statements[0])
 
 
@@ -272,9 +275,10 @@ class TestInsertSupplierOrderLineRows(unittest.TestCase):
             supplier_order_db_writer.insert_supplier_order_line_rows("035", make_supplier_order_line_rows(2))
         sql, params_list = fake_conn.cursor_obj.executemany_calls[0]
         self.assertIn("WHERE NOT EXISTS", sql)
-        self.assertIn("[id ligne] = ?", sql)
+        self.assertIn("[InstanceId] = ?", sql)
         self.assertEqual(params_list[0][-1], "line-0")
-        self.assertEqual(params_list[0][0], "order-0")  # jointure vers supplier_order_asten_2026
+        self.assertEqual(params_list[0][0], "line-0")  # InstanceId
+        self.assertEqual(params_list[0][16], "CMD0")  # OrderRefere (order.reference)
 
     def test_commits_once_all_rows_succeed(self):
         fake_conn = FakeConnection()
