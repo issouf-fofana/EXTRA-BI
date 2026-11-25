@@ -119,17 +119,19 @@ def _numeric(value):
 
 
 # --- Table supplier_order_asten_2026 (en-têtes de commande) ------------------------------
-# Schéma renommé en anglais le 2026-11-24 (demande explicite de l'utilisateur, même format
-# PascalCase que delivery_line_asten_2026, commit 143b7fb) : InstanceId/OrderNum/ExternalRef/
-# OrderDate/ValidationDate/DeliveryDate/Status/CreatedBy/ValidatedBy/SupplierNam/SupplierCod/
-# ShopReference.
+# Schéma renommé en anglais le 2026-11-25 (noms exacts et ordre demandés par l'utilisateur,
+# remplace le schéma intermédiaire du commit 792c916) : InstanceId/CreatedAt/Reference/
+# ShopReference/OrderDate/ValidationDate/DeliveryDate/SupplierName/SupplierCode. Status/
+# ValidatedBy/ExternalRef supprimées du schéma (demande explicite) ; CreatedAt est un
+# RENOMMAGE de l'ancienne colonne CreatedBy (valeur created_by inchangée, confirmé avec
+# l'utilisateur), pas une nouvelle colonne.
 
 _SUPPLIER_ORDER_INSERT_SQL_TEMPLATE = """
 INSERT INTO {table} (
-    [InstanceId], [OrderNum], [ExternalRef], [OrderDate], [ValidationDate], [DeliveryDate],
-    [Status], [CreatedBy], [ValidatedBy], [SupplierNam], [SupplierCod], [ShopReference]
+    [InstanceId], [CreatedAt], [Reference], [ShopReference], [OrderDate], [ValidationDate],
+    [DeliveryDate], [SupplierName], [SupplierCode]
 )
-SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
 WHERE NOT EXISTS (
     SELECT 1 FROM {table}
     WHERE [InstanceId] = ?
@@ -144,17 +146,14 @@ BEGIN
     CREATE TABLE {table} (
         id                  BIGINT IDENTITY(1,1) PRIMARY KEY,
         [InstanceId]        NVARCHAR(50)    NOT NULL,
-        [OrderNum]          NVARCHAR(50)    NULL,
-        [ExternalRef]       NVARCHAR(255)   NULL,
+        [CreatedAt]         NVARCHAR(100)   NULL,
+        [Reference]         NVARCHAR(50)    NULL,
+        [ShopReference]     NVARCHAR(20)    NULL,
         [OrderDate]         DATETIME2       NULL,
         [ValidationDate]    DATETIME2       NULL,
         [DeliveryDate]      DATETIME2       NULL,
-        [Status]            NVARCHAR(100)   NULL,
-        [CreatedBy]         NVARCHAR(100)   NULL,
-        [ValidatedBy]       NVARCHAR(100)   NULL,
-        [SupplierNam]       NVARCHAR(255)   NULL,
-        [SupplierCod]       NVARCHAR(50)    NULL,
-        [ShopReference]     NVARCHAR(20)    NULL,
+        [SupplierName]      NVARCHAR(255)   NULL,
+        [SupplierCode]      NVARCHAR(50)    NULL,
         inserted_at         DATETIME2       NOT NULL DEFAULT SYSUTCDATETIME(),
         CONSTRAINT UQ_{table_unquoted}_dedup UNIQUE ([InstanceId])
     );
@@ -163,30 +162,32 @@ END;
 
 _SUPPLIER_ORDER_EXPECTED_COLUMNS = {
     "InstanceId": "NVARCHAR(50) NULL",
-    "OrderNum": "NVARCHAR(50) NULL",
-    "ExternalRef": "NVARCHAR(255) NULL",
+    "CreatedAt": "NVARCHAR(100) NULL",
+    "Reference": "NVARCHAR(50) NULL",
+    "ShopReference": "NVARCHAR(20) NULL",
     "OrderDate": "DATETIME2 NULL",
     "ValidationDate": "DATETIME2 NULL",
     "DeliveryDate": "DATETIME2 NULL",
-    "Status": "NVARCHAR(100) NULL",
-    "CreatedBy": "NVARCHAR(100) NULL",
-    "ValidatedBy": "NVARCHAR(100) NULL",
-    "SupplierNam": "NVARCHAR(255) NULL",
-    "SupplierCod": "NVARCHAR(50) NULL",
-    "ShopReference": "NVARCHAR(20) NULL",
+    "SupplierName": "NVARCHAR(255) NULL",
+    "SupplierCode": "NVARCHAR(50) NULL",
 }
 
 # --- Table supplier_order_line_asten_2026 (lignes d'article commandées) ------------------
-# Schéma renommé en anglais le 2026-11-24 (capture SSMS fournie par l'utilisateur) :
-# InstanceId/IsDelivered/DeliveredQu/QuantityToB/Valorisation/ValorisationI/EAN/BuyingPrice/
-# ProductBuyi/Quantity/OrderingUni/ProductOrd/BuyingPriceI/SellingPrice/SupplierRefe/
-# OrderRefere/CreatedAt/UpdatedAt, plus ProductLabe (label_1, demandé en plus de la capture).
+# Schéma renommé en anglais le 2026-11-25 (noms complets exacts et ordre demandés par
+# l'utilisateur, remplace le schéma abrégé du commit 792c916) : InstanceId (clé anti-doublon,
+# non listée par l'utilisateur mais indispensable, gardée en premier)/IsDelivered/
+# DeliveredQuantity/QuantityToBeDelivered/Valorisation/ValorisationInclTax/EAN/
+# BuyingPriceInclTax/ProductBuyingPrice/Quantity/OrderingUnit/ProductOrderingUnit/
+# BuyingPriceExclTax/SellingPrice/SupplierReference/OrderReference/CreatedAt/UpdatedAt, plus
+# ProductLabel (label_1, demandé en plus de la capture lors d'une session précédente).
+# ExternalRef n'a jamais existé sur cette table (uniquement sur supplier_order_asten_2026).
 
 _SUPPLIER_ORDER_LINE_INSERT_SQL_TEMPLATE = """
 INSERT INTO {table} (
-    [InstanceId], [IsDelivered], [DeliveredQu], [QuantityToB], [Valorisation], [ValorisationI],
-    [EAN], [ProductLabe], [BuyingPrice], [ProductBuyi], [Quantity], [OrderingUni], [ProductOrd],
-    [BuyingPriceI], [SellingPrice], [SupplierRefe], [OrderRefere], [CreatedAt], [UpdatedAt]
+    [InstanceId], [IsDelivered], [DeliveredQuantity], [QuantityToBeDelivered], [Valorisation],
+    [ValorisationInclTax], [EAN], [ProductLabel], [BuyingPriceInclTax], [ProductBuyingPrice],
+    [Quantity], [OrderingUnit], [ProductOrderingUnit], [BuyingPriceExclTax], [SellingPrice],
+    [SupplierReference], [OrderReference], [CreatedAt], [UpdatedAt]
 )
 SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 WHERE NOT EXISTS (
@@ -195,34 +196,33 @@ WHERE NOT EXISTS (
 );
 """
 # 19 colonnes listées -> 19 "?" dans SELECT + 1 "?" pour le WHERE = 20 placeholders au total,
-# matchés par les 20 valeurs construites dans params_list (insert_supplier_order_line_rows) :
-# le compte "?" dans SELECT ci-dessus est correct (19), le 20e "?" est celui du WHERE NOT EXISTS.
+# matchés par les 20 valeurs construites dans params_list (insert_supplier_order_line_rows).
 
 _SUPPLIER_ORDER_LINE_CREATE_TABLE_SQL_TEMPLATE = """
 IF OBJECT_ID(N'dbo.{table_unquoted}', N'U') IS NULL
 BEGIN
     CREATE TABLE {table} (
-        id                  BIGINT IDENTITY(1,1) PRIMARY KEY,
-        [InstanceId]        NVARCHAR(50)    NOT NULL,
-        [IsDelivered]       BIT             NULL,
-        [DeliveredQu]       DECIMAL(18,3)   NULL,
-        [QuantityToB]       DECIMAL(18,3)   NULL,
-        [Valorisation]      DECIMAL(18,4)   NULL,
-        [ValorisationI]     DECIMAL(18,4)   NULL,
-        [EAN]               NVARCHAR(50)    NOT NULL,
-        [ProductLabe]       NVARCHAR(255)   NULL,
-        [BuyingPrice]       DECIMAL(18,4)   NULL,
-        [ProductBuyi]       DECIMAL(18,4)   NULL,
-        [Quantity]          DECIMAL(18,3)   NULL,
-        [OrderingUni]       NVARCHAR(50)    NULL,
-        [ProductOrd]        NVARCHAR(50)    NULL,
-        [BuyingPriceI]      DECIMAL(18,4)   NULL,
-        [SellingPrice]      DECIMAL(18,4)   NULL,
-        [SupplierRefe]      NVARCHAR(50)    NULL,
-        [OrderRefere]       NVARCHAR(50)    NULL,
-        [CreatedAt]         DATETIME2       NULL,
-        [UpdatedAt]         DATETIME2       NULL,
-        inserted_at         DATETIME2       NOT NULL DEFAULT SYSUTCDATETIME(),
+        id                          BIGINT IDENTITY(1,1) PRIMARY KEY,
+        [InstanceId]                NVARCHAR(50)    NOT NULL,
+        [IsDelivered]               BIT             NULL,
+        [DeliveredQuantity]         DECIMAL(18,3)   NULL,
+        [QuantityToBeDelivered]     DECIMAL(18,3)   NULL,
+        [Valorisation]              DECIMAL(18,4)   NULL,
+        [ValorisationInclTax]       DECIMAL(18,4)   NULL,
+        [EAN]                       NVARCHAR(50)    NOT NULL,
+        [ProductLabel]              NVARCHAR(255)   NULL,
+        [BuyingPriceInclTax]        DECIMAL(18,4)   NULL,
+        [ProductBuyingPrice]        DECIMAL(18,4)   NULL,
+        [Quantity]                  DECIMAL(18,3)   NULL,
+        [OrderingUnit]              NVARCHAR(50)    NULL,
+        [ProductOrderingUnit]       NVARCHAR(50)    NULL,
+        [BuyingPriceExclTax]        DECIMAL(18,4)   NULL,
+        [SellingPrice]              DECIMAL(18,4)   NULL,
+        [SupplierReference]         NVARCHAR(50)    NULL,
+        [OrderReference]            NVARCHAR(50)    NULL,
+        [CreatedAt]                 DATETIME2       NULL,
+        [UpdatedAt]                 DATETIME2       NULL,
+        inserted_at                 DATETIME2       NOT NULL DEFAULT SYSUTCDATETIME(),
         CONSTRAINT UQ_{table_unquoted}_dedup UNIQUE ([InstanceId])
     );
 END;
@@ -231,21 +231,21 @@ END;
 _SUPPLIER_ORDER_LINE_EXPECTED_COLUMNS = {
     "InstanceId": "NVARCHAR(50) NULL",
     "IsDelivered": "BIT NULL",
-    "DeliveredQu": "DECIMAL(18,3) NULL",
-    "QuantityToB": "DECIMAL(18,3) NULL",
+    "DeliveredQuantity": "DECIMAL(18,3) NULL",
+    "QuantityToBeDelivered": "DECIMAL(18,3) NULL",
     "Valorisation": "DECIMAL(18,4) NULL",
-    "ValorisationI": "DECIMAL(18,4) NULL",
+    "ValorisationInclTax": "DECIMAL(18,4) NULL",
     "EAN": "NVARCHAR(50) NULL",
-    "ProductLabe": "NVARCHAR(255) NULL",
-    "BuyingPrice": "DECIMAL(18,4) NULL",
-    "ProductBuyi": "DECIMAL(18,4) NULL",
+    "ProductLabel": "NVARCHAR(255) NULL",
+    "BuyingPriceInclTax": "DECIMAL(18,4) NULL",
+    "ProductBuyingPrice": "DECIMAL(18,4) NULL",
     "Quantity": "DECIMAL(18,3) NULL",
-    "OrderingUni": "NVARCHAR(50) NULL",
-    "ProductOrd": "NVARCHAR(50) NULL",
-    "BuyingPriceI": "DECIMAL(18,4) NULL",
+    "OrderingUnit": "NVARCHAR(50) NULL",
+    "ProductOrderingUnit": "NVARCHAR(50) NULL",
+    "BuyingPriceExclTax": "DECIMAL(18,4) NULL",
     "SellingPrice": "DECIMAL(18,4) NULL",
-    "SupplierRefe": "NVARCHAR(50) NULL",
-    "OrderRefere": "NVARCHAR(50) NULL",
+    "SupplierReference": "NVARCHAR(50) NULL",
+    "OrderReference": "NVARCHAR(50) NULL",
     "CreatedAt": "DATETIME2 NULL",
     "UpdatedAt": "DATETIME2 NULL",
 }
@@ -260,7 +260,10 @@ _EXISTING_COLUMNS_SQL = (
 # présente, provoquant un INSERT échoué puisque le nouveau code n'alimente plus cette colonne).
 # {ancien nom -> nouveau nom}, exécuté une seule fois par _rename_legacy_columns avant
 # _add_missing_columns, pour ne jamais perdre les données déjà en base (sp_rename, pas
-# DROP+CREATE) — la contrainte NOT NULL suit la colonne renommée automatiquement.
+# DROP+CREATE) — la contrainte NOT NULL suit la colonne renommée automatiquement. Couvre DEUX
+# migrations en chaîne (une table en prod a pu s'arrêter à l'une ou l'autre étape) :
+#   1. ancien schéma français (avant le 2026-11-24) -> schéma intermédiaire (commit 792c916)
+#   2. schéma intermédiaire -> noms définitifs demandés le 2026-11-25
 _SUPPLIER_ORDER_LEGACY_RENAMES = {
     "numéro magasin": "ShopReference",
     "n° commande": "OrderNum",
@@ -276,6 +279,17 @@ _SUPPLIER_ORDER_LEGACY_RENAMES = {
     "id commande": "InstanceId",
 }
 
+# CreatedAt est un RENOMMAGE de CreatedBy (confirmé avec l'utilisateur le 2026-11-25), pas une
+# nouvelle colonne — la valeur created_by existante est conservée telle quelle. Status/
+# ValidatedBy/ExternalRef n'ont pas d'équivalent dans le nouveau schéma : laissées en base sans
+# être renommées ni supprimées (le nouveau code ne les alimente simplement plus).
+_SUPPLIER_ORDER_RENAME_TO_FINAL_NAMES = {
+    "OrderNum": "Reference",
+    "SupplierNam": "SupplierName",
+    "SupplierCod": "SupplierCode",
+    "CreatedBy": "CreatedAt",
+}
+
 _SUPPLIER_ORDER_LINE_LEGACY_RENAMES = {
     "id ligne": "InstanceId",
     "livré": "IsDelivered",
@@ -283,7 +297,6 @@ _SUPPLIER_ORDER_LINE_LEGACY_RENAMES = {
     "quantité restant à livrer": "QuantityToB",
     "valorisation H.T.": "Valorisation",
     "valorisation T.T.C.": "ValorisationI",
-    "EAN": "EAN",
     "libellé produit": "ProductLabe",
     "prix achat T.T.C.": "BuyingPrice",
     "prix achat produit": "ProductBuyi",
@@ -291,6 +304,16 @@ _SUPPLIER_ORDER_LINE_LEGACY_RENAMES = {
     "prix achat H.T.": "BuyingPriceI",
     "prix vente": "SellingPrice",
     "n° commande": "OrderRefere",
+}
+
+_SUPPLIER_ORDER_LINE_RENAME_TO_FINAL_NAMES = {
+    "DeliveredQu": "DeliveredQuantity",
+    "QuantityToB": "QuantityToBeDelivered",
+    "ValorisationI": "ValorisationInclTax",
+    "BuyingPrice": "BuyingPriceInclTax",
+    "ProductBuyi": "ProductBuyingPrice",
+    "BuyingPriceI": "BuyingPriceExclTax",
+    "OrderRefere": "OrderReference",
 }
 
 
@@ -339,7 +362,11 @@ def _ensure_supplier_order_table_exists(conn) -> None:
 
     cursor.execute(_EXISTING_COLUMNS_SQL, (table_unquoted,))
     existing = {row[0]: row[1] for row in cursor.fetchall()}
-    _rename_legacy_columns(conn, table_unquoted, existing, _SUPPLIER_ORDER_LEGACY_RENAMES)
+    renamed = _rename_legacy_columns(conn, table_unquoted, existing, _SUPPLIER_ORDER_LEGACY_RENAMES)
+    if renamed:
+        cursor.execute(_EXISTING_COLUMNS_SQL, (table_unquoted,))
+        existing = {row[0]: row[1] for row in cursor.fetchall()}
+    _rename_legacy_columns(conn, table_unquoted, existing, _SUPPLIER_ORDER_RENAME_TO_FINAL_NAMES)
 
     _add_missing_columns(conn, _supplier_order_table_name, table_unquoted, _SUPPLIER_ORDER_EXPECTED_COLUMNS)
     _supplier_order_table_ensured = True
@@ -359,7 +386,12 @@ def _ensure_supplier_order_line_table_exists(conn) -> None:
 
     cursor.execute(_EXISTING_COLUMNS_SQL, (table_unquoted,))
     existing = {row[0]: row[1] for row in cursor.fetchall()}
-    _rename_legacy_columns(conn, table_unquoted, existing, _SUPPLIER_ORDER_LINE_LEGACY_RENAMES)
+    renamed = _rename_legacy_columns(conn, table_unquoted, existing, _SUPPLIER_ORDER_LINE_LEGACY_RENAMES)
+    if renamed:
+        cursor.execute(_EXISTING_COLUMNS_SQL, (table_unquoted,))
+        existing = {row[0]: row[1] for row in cursor.fetchall()}
+    _rename_legacy_columns(conn, table_unquoted, existing, _SUPPLIER_ORDER_LINE_RENAME_TO_FINAL_NAMES)
+
     _add_missing_columns(
         conn, _supplier_order_line_table_name, table_unquoted, _SUPPLIER_ORDER_LINE_EXPECTED_COLUMNS
     )
@@ -413,8 +445,6 @@ def insert_supplier_order_rows(shop_reference: str, rows: list) -> int:
         count_before = cursor.fetchone()[0]
 
         REF_MAX_LEN = 50
-        EXT_REF_MAX_LEN = 255
-        STATUS_MAX_LEN = 100
         USER_MAX_LEN = 100
         SUPPLIER_NAME_MAX_LEN = 255
         SUPPLIER_CODE_MAX_LEN = 50
@@ -426,17 +456,14 @@ def insert_supplier_order_rows(shop_reference: str, rows: list) -> int:
             order_id = _scalar(row.get("id"), max_len=ORDER_ID_MAX_LEN)
             params_list.append((
                 order_id,
+                _scalar(row.get("created_by"), max_len=USER_MAX_LEN),
                 _scalar(row.get("reference"), max_len=REF_MAX_LEN),
-                _scalar(row.get("external_reference"), max_len=EXT_REF_MAX_LEN),
+                shop_reference,
                 _format_date(row.get("date")),
                 _format_date(row.get("validation_date")),
                 _format_date(row.get("delivery_date")),
-                _scalar(row.get("status_display"), max_len=STATUS_MAX_LEN),
-                _scalar(row.get("created_by"), max_len=USER_MAX_LEN),
-                _scalar(row.get("validated_by"), max_len=USER_MAX_LEN),
                 _scalar(supplier.get("name"), max_len=SUPPLIER_NAME_MAX_LEN),
                 _scalar(supplier.get("code"), max_len=SUPPLIER_CODE_MAX_LEN),
-                shop_reference,
                 order_id,
             ))
         try:
@@ -451,7 +478,7 @@ def insert_supplier_order_rows(shop_reference: str, rows: list) -> int:
                     conn.rollback()
                     raise RuntimeError(
                         f"Insertion DB échouée sur la ligne {i} (InstanceId={params[0]!r}, "
-                        f"OrderNum={params[1]!r}, OrderDate={params[3]!r}) : {row_err}"
+                        f"Reference={params[2]!r}, OrderDate={params[4]!r}) : {row_err}"
                     ) from batch_err
 
         cursor.execute(count_sql, (shop_reference,))

@@ -55,13 +55,13 @@ class FakeCursor:
         self._pending_fetchone = None
         self._pending_fetchall = None
         self._existing_columns = existing_columns if existing_columns is not None else {
-            "InstanceId", "OrderNum", "ExternalRef", "OrderDate", "ValidationDate",
-            "DeliveryDate", "Status", "CreatedBy", "ValidatedBy", "SupplierNam",
-            "SupplierCod", "ShopReference",
-            "IsDelivered", "DeliveredQu", "QuantityToB", "Valorisation", "ValorisationI",
-            "EAN", "ProductLabe", "BuyingPrice", "ProductBuyi", "Quantity", "OrderingUni",
-            "ProductOrd", "BuyingPriceI", "SellingPrice", "SupplierRefe", "OrderRefere",
-            "CreatedAt", "UpdatedAt",
+            "InstanceId", "CreatedAt", "Reference", "ShopReference", "OrderDate",
+            "ValidationDate", "DeliveryDate", "SupplierName", "SupplierCode",
+            "IsDelivered", "DeliveredQuantity", "QuantityToBeDelivered", "Valorisation",
+            "ValorisationInclTax", "EAN", "ProductLabel", "BuyingPriceInclTax",
+            "ProductBuyingPrice", "Quantity", "OrderingUnit", "ProductOrderingUnit",
+            "BuyingPriceExclTax", "SellingPrice", "SupplierReference", "OrderReference",
+            "UpdatedAt",
         }
         self._dedup_keys = set()
 
@@ -100,10 +100,11 @@ class FakeCursor:
         self._route_dedup(params)
 
     def _route_dedup(self, params):
-        # supplier_order : (order_id, ..., shop_ref, order_id) -> 13 valeurs (12 colonnes + 1 WHERE)
+        # supplier_order : (order_id, created_at, reference, shop_ref, ..., order_id) ->
+        #   10 valeurs (9 colonnes + 1 WHERE)
         # supplier_order_line : (line_id, ..., line_id) -> 20 valeurs (19 colonnes + 1 WHERE)
-        if len(params) == 13:
-            order_id, shop_ref = params[0], params[-2]
+        if len(params) == 10:
+            order_id, shop_ref = params[0], params[3]
             id_key = ("order_id", order_id)
             if id_key not in self._dedup_keys:
                 self._dedup_keys.add(id_key)
@@ -261,8 +262,8 @@ class TestInsertSupplierOrderRows(unittest.TestCase):
 
     def test_preexisting_table_missing_column_gets_added(self):
         existing = {
-            "OrderNum", "ExternalRef", "OrderDate", "ValidationDate", "DeliveryDate",
-            "Status", "CreatedBy", "ValidatedBy", "SupplierNam", "SupplierCod", "InstanceId",
+            "Reference", "OrderDate", "ValidationDate", "DeliveryDate",
+            "CreatedAt", "SupplierName", "SupplierCode", "InstanceId",
         }  # ShopReference manque
         fake_conn = FakeConnection(existing_columns=existing)
         with mock.patch.object(supplier_order_db_writer, "_connection", return_value=fake_conn):
@@ -287,7 +288,7 @@ class TestInsertSupplierOrderLineRows(unittest.TestCase):
         self.assertIn("[InstanceId] = ?", sql)
         self.assertEqual(params_list[0][-1], "line-0")
         self.assertEqual(params_list[0][0], "line-0")  # InstanceId
-        self.assertEqual(params_list[0][16], "CMD0")  # OrderRefere (order.reference)
+        self.assertEqual(params_list[0][16], "CMD0")  # OrderReference (order.reference)
 
     def test_commits_once_all_rows_succeed(self):
         fake_conn = FakeConnection()
@@ -341,7 +342,9 @@ class TestLegacyColumnRename(unittest.TestCase):
         supplier_order_db_writer._supplier_order_table_ensured = False
         supplier_order_db_writer._supplier_order_line_table_ensured = False
 
-    def test_legacy_supplier_order_table_gets_columns_renamed(self):
+    def test_legacy_french_supplier_order_table_gets_renamed_to_final_names_in_one_pass(self):
+        """Table jamais migrée (ancien schéma français d'origine) : les deux migrations en
+        chaîne (français -> intermédiaire -> noms définitifs) doivent s'appliquer ensemble."""
         legacy_columns = {
             "numéro magasin", "n° commande", "référence externe", "date", "date validation",
             "date livraison prévue", "statut", "créé par", "validé par", "fournisseur",
@@ -351,15 +354,37 @@ class TestLegacyColumnRename(unittest.TestCase):
         with mock.patch.object(supplier_order_db_writer, "_connection", return_value=fake_conn):
             supplier_order_db_writer.insert_supplier_order_rows("035", make_supplier_order_rows(1))
 
-        renames = fake_conn.cursor_obj.rename_calls
-        self.assertEqual(len(renames), 12)
-        renamed_text = " ".join(renames)
+        renamed_text = " ".join(fake_conn.cursor_obj.rename_calls)
         self.assertIn("[numéro magasin]", renamed_text)
         self.assertIn("ShopReference", renamed_text)
         self.assertIn("[id commande]", renamed_text)
         self.assertIn("InstanceId", renamed_text)
+        self.assertIn("Reference", renamed_text)
+        self.assertIn("SupplierName", renamed_text)
+        self.assertIn("SupplierCode", renamed_text)
+        self.assertIn("CreatedAt", renamed_text)
 
-    def test_legacy_supplier_order_line_table_gets_columns_renamed(self):
+    def test_intermediate_schema_supplier_order_table_gets_renamed_to_final_names(self):
+        """Table déjà migrée vers le schéma intermédiaire (commit 792c916) mais pas encore vers
+        les noms définitifs du 2026-11-25 : seule la 2e migration doit s'appliquer."""
+        intermediate_columns = {
+            "InstanceId", "OrderNum", "ExternalRef", "OrderDate", "ValidationDate",
+            "DeliveryDate", "Status", "CreatedBy", "ValidatedBy", "SupplierNam",
+            "SupplierCod", "ShopReference",
+        }
+        fake_conn = FakeConnection(existing_columns=intermediate_columns)
+        with mock.patch.object(supplier_order_db_writer, "_connection", return_value=fake_conn):
+            supplier_order_db_writer.insert_supplier_order_rows("035", make_supplier_order_rows(1))
+
+        renames = fake_conn.cursor_obj.rename_calls
+        self.assertEqual(len(renames), 4)
+        renamed_text = " ".join(renames)
+        self.assertIn("[OrderNum]", renamed_text)
+        self.assertIn("Reference", renamed_text)
+        self.assertIn("[CreatedBy]", renamed_text)
+        self.assertIn("CreatedAt", renamed_text)
+
+    def test_legacy_french_supplier_order_line_table_gets_renamed_to_final_names(self):
         legacy_columns = {
             "id commande", "n° commande", "EAN", "libellé produit", "livré",
             "quantité commandée", "quantité livrée", "quantité restant à livrer", "prix vente",
@@ -370,12 +395,31 @@ class TestLegacyColumnRename(unittest.TestCase):
         with mock.patch.object(supplier_order_db_writer, "_connection", return_value=fake_conn):
             supplier_order_db_writer.insert_supplier_order_line_rows("035", make_supplier_order_line_rows(1))
 
-        renames = fake_conn.cursor_obj.rename_calls
-        renamed_text = " ".join(renames)
+        renamed_text = " ".join(fake_conn.cursor_obj.rename_calls)
         self.assertIn("[id ligne]", renamed_text)
         self.assertIn("InstanceId", renamed_text)
         self.assertIn("[livré]", renamed_text)
         self.assertIn("IsDelivered", renamed_text)
+        self.assertIn("DeliveredQuantity", renamed_text)
+        self.assertIn("QuantityToBeDelivered", renamed_text)
+        self.assertIn("OrderReference", renamed_text)
+
+    def test_intermediate_schema_supplier_order_line_table_gets_renamed_to_final_names(self):
+        intermediate_columns = {
+            "InstanceId", "IsDelivered", "DeliveredQu", "QuantityToB", "Valorisation",
+            "ValorisationI", "EAN", "ProductLabe", "BuyingPrice", "ProductBuyi", "Quantity",
+            "OrderingUni", "ProductOrd", "BuyingPriceI", "SellingPrice", "SupplierRefe",
+            "OrderRefere", "CreatedAt", "UpdatedAt",
+        }
+        fake_conn = FakeConnection(existing_columns=intermediate_columns)
+        with mock.patch.object(supplier_order_db_writer, "_connection", return_value=fake_conn):
+            supplier_order_db_writer.insert_supplier_order_line_rows("035", make_supplier_order_line_rows(1))
+
+        renames = fake_conn.cursor_obj.rename_calls
+        self.assertEqual(len(renames), 7)
+        renamed_text = " ".join(renames)
+        self.assertIn("[DeliveredQu]", renamed_text)
+        self.assertIn("DeliveredQuantity", renamed_text)
 
     def test_already_migrated_tables_are_not_renamed_again(self):
         fake_conn = FakeConnection()

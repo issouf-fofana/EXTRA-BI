@@ -184,22 +184,23 @@ _DELIVERY_EXPECTED_COLUMNS = {
 }
 
 # --- Table delivery_line_asten_2026 (lignes d'article reçues) ----------------------------
-# Schéma renommé en anglais le 2026-11-24 (demande explicite de l'utilisateur, format imposé
-# par capture d'écran SSMS) : InstanceId/DeliveryNum/DeliveryDate/OrderRefere/ProductEAN/
-# ProductLabe/SupplierNam/SupplierCod/BuyingPrice/ProductSelli/Quantity/CreatedAt/UpdatedAt/
-# StockMove/ShopReference. OrderRefere reste NULL (delivery_line.delivery ne contient pas
-# order, seul delivery.order existe côté en-tête — confirmé 2026-11-23). SupplierNam/SupplierCod
-# ne sont pas non plus dans delivery_line.delivery (seulement id/name/date) : résolus par un
-# lookup sur delivery_asten_2026 (déjà inséré avant les lignes dans la même tranche, cf.
-# run_delivery.py::_fetch_and_write). CreatedAt/UpdatedAt = row.get("created_at")/row.get(
-# "updated_at") si RPOS les renvoie un jour, NULL sinon (pas confirmés présents à ce jour).
-# StockMove reste NULL (réservé à un futur lien vers les mouvements de stock).
+# Schéma renommé en anglais le 2026-11-25 (noms complets exacts demandés par l'utilisateur,
+# remplace les abréviations du commit 143b7fb) : InstanceId/DeliveryNumber/DeliveryDate/
+# OrderReference/ProductEAN/ProductLabel/SupplierName/SupplierCode/BuyingPriceExclTax/
+# ProductSellingPrice/Quantity/CreatedAt/UpdatedAt/StockMove/ShopReference. OrderReference reste
+# NULL (delivery_line.delivery ne contient pas order, seul delivery.order existe côté en-tête —
+# confirmé 2026-11-23). SupplierName/SupplierCode ne sont pas non plus dans delivery_line.delivery
+# (seulement id/name/date) : résolus par un lookup sur delivery_asten_2026 (déjà inséré avant les
+# lignes dans la même tranche, cf. run_delivery.py::_fetch_and_write). CreatedAt/UpdatedAt =
+# row.get("created_at")/row.get("updated_at") si RPOS les renvoie un jour, NULL sinon (pas
+# confirmés présents à ce jour). StockMove reste NULL (réservé à un futur lien vers les
+# mouvements de stock).
 
 _DELIVERY_LINE_INSERT_SQL_TEMPLATE = """
 INSERT INTO {table} (
-    [InstanceId], [DeliveryNum], [DeliveryDate], [OrderRefere], [ProductEAN], [ProductLabe],
-    [SupplierNam], [SupplierCod], [BuyingPrice], [ProductSelli], [Quantity],
-    [CreatedAt], [UpdatedAt], [StockMove], [ShopReference]
+    [InstanceId], [DeliveryNumber], [DeliveryDate], [OrderReference], [ProductEAN],
+    [ProductLabel], [SupplierName], [SupplierCode], [BuyingPriceExclTax], [ProductSellingPrice],
+    [Quantity], [CreatedAt], [UpdatedAt], [StockMove], [ShopReference]
 )
 SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 WHERE NOT EXISTS (
@@ -213,23 +214,23 @@ _DELIVERY_LINE_CREATE_TABLE_SQL_TEMPLATE = """
 IF OBJECT_ID(N'dbo.{table_unquoted}', N'U') IS NULL
 BEGIN
     CREATE TABLE {table} (
-        id                  BIGINT IDENTITY(1,1) PRIMARY KEY,
-        [InstanceId]        NVARCHAR(50)    NOT NULL,
-        [DeliveryNum]       NVARCHAR(50)    NULL,
-        [DeliveryDate]      DATETIME2       NULL,
-        [OrderRefere]       NVARCHAR(50)    NULL,
-        [ProductEAN]        NVARCHAR(50)    NOT NULL,
-        [ProductLabe]       NVARCHAR(255)   NULL,
-        [SupplierNam]       NVARCHAR(255)   NULL,
-        [SupplierCod]       NVARCHAR(50)    NULL,
-        [BuyingPrice]       DECIMAL(18,4)   NULL,
-        [ProductSelli]      DECIMAL(18,4)   NULL,
-        [Quantity]          DECIMAL(18,3)   NULL,
-        [CreatedAt]         DATETIME2       NULL,
-        [UpdatedAt]         DATETIME2       NULL,
-        [StockMove]         NVARCHAR(50)    NULL,
-        [ShopReference]     NVARCHAR(20)    NULL,
-        inserted_at         DATETIME2       NOT NULL DEFAULT SYSUTCDATETIME(),
+        id                      BIGINT IDENTITY(1,1) PRIMARY KEY,
+        [InstanceId]            NVARCHAR(50)    NOT NULL,
+        [DeliveryNumber]        NVARCHAR(50)    NULL,
+        [DeliveryDate]          DATETIME2       NULL,
+        [OrderReference]        NVARCHAR(50)    NULL,
+        [ProductEAN]            NVARCHAR(50)    NOT NULL,
+        [ProductLabel]          NVARCHAR(255)   NULL,
+        [SupplierName]          NVARCHAR(255)   NULL,
+        [SupplierCode]          NVARCHAR(50)    NULL,
+        [BuyingPriceExclTax]    DECIMAL(18,4)   NULL,
+        [ProductSellingPrice]   DECIMAL(18,4)   NULL,
+        [Quantity]              DECIMAL(18,3)   NULL,
+        [CreatedAt]             DATETIME2       NULL,
+        [UpdatedAt]             DATETIME2       NULL,
+        [StockMove]             NVARCHAR(50)    NULL,
+        [ShopReference]         NVARCHAR(20)    NULL,
+        inserted_at             DATETIME2       NOT NULL DEFAULT SYSUTCDATETIME(),
         CONSTRAINT UQ_{table_unquoted}_dedup UNIQUE ([InstanceId])
     );
 END;
@@ -237,15 +238,15 @@ END;
 
 _DELIVERY_LINE_EXPECTED_COLUMNS = {
     "InstanceId": "NVARCHAR(50) NULL",
-    "DeliveryNum": "NVARCHAR(50) NULL",
+    "DeliveryNumber": "NVARCHAR(50) NULL",
     "DeliveryDate": "DATETIME2 NULL",
-    "OrderRefere": "NVARCHAR(50) NULL",
+    "OrderReference": "NVARCHAR(50) NULL",
     "ProductEAN": "NVARCHAR(50) NULL",
-    "ProductLabe": "NVARCHAR(255) NULL",
-    "SupplierNam": "NVARCHAR(255) NULL",
-    "SupplierCod": "NVARCHAR(50) NULL",
-    "BuyingPrice": "DECIMAL(18,4) NULL",
-    "ProductSelli": "DECIMAL(18,4) NULL",
+    "ProductLabel": "NVARCHAR(255) NULL",
+    "SupplierName": "NVARCHAR(255) NULL",
+    "SupplierCode": "NVARCHAR(50) NULL",
+    "BuyingPriceExclTax": "DECIMAL(18,4) NULL",
+    "ProductSellingPrice": "DECIMAL(18,4) NULL",
     "Quantity": "DECIMAL(18,3) NULL",
     "CreatedAt": "DATETIME2 NULL",
     "UpdatedAt": "DATETIME2 NULL",
@@ -267,13 +268,17 @@ _DECIMAL4_COLUMNS = {
 }
 
 
-# Migration automatique du schéma delivery_line_asten_2026 (ancien schéma français -> nouveau
-# schéma anglais/PascalCase, décidé le 2026-11-24, cf. commit 143b7fb) : {ancien nom -> nouveau
-# nom}. Exécutée une seule fois par _rename_legacy_delivery_line_columns, avant
-# _add_missing_columns, pour que les données déjà en base ne soient jamais perdues (sp_rename
-# préserve le contenu, contrairement à DROP+CREATE). Les colonnes de l'ancien schéma sans
-# équivalent (département produit, quantité commandée, etc.) restent en base telles quelles,
-# ni renommées ni supprimées — le nouveau code ne les alimente simplement plus.
+# Migration automatique du schéma delivery_line_asten_2026 : {ancien nom -> nouveau nom}.
+# Exécutée une seule fois par _rename_legacy_columns, avant _add_missing_columns, pour que les
+# données déjà en base ne soient jamais perdues (sp_rename préserve le contenu, contrairement à
+# DROP+CREATE). Les colonnes de l'ancien schéma sans équivalent (département produit, quantité
+# commandée, etc.) restent en base telles quelles, ni renommées ni supprimées — le nouveau code
+# ne les alimente simplement plus. Couvre DEUX migrations en chaîne (une table en prod a pu
+# s'arrêter à l'une ou l'autre étape) :
+#   1. ancien schéma français (avant le 2026-11-24) -> schéma abrégé anglais (commit 143b7fb)
+#   2. schéma abrégé anglais -> noms complets (décidé le 2026-11-25)
+# _rename_legacy_columns n'agit que si l'ancien nom existe ET le nouveau n'existe pas encore,
+# donc les deux dicts peuvent être appliqués l'un après l'autre sans collision.
 _DELIVERY_LINE_LEGACY_RENAMES = {
     "id réception": "InstanceId",
     "n° bon livraison": "DeliveryNum",
@@ -282,6 +287,16 @@ _DELIVERY_LINE_LEGACY_RENAMES = {
     "prix achat T.T.C.": "BuyingPrice",
     "prix vente": "ProductSelli",
     "quantité livrée": "Quantity",
+}
+
+_DELIVERY_LINE_RENAME_TO_FULL_NAMES = {
+    "DeliveryNum": "DeliveryNumber",
+    "ProductLabe": "ProductLabel",
+    "SupplierNam": "SupplierName",
+    "SupplierCod": "SupplierCode",
+    "BuyingPrice": "BuyingPriceExclTax",
+    "ProductSelli": "ProductSellingPrice",
+    "OrderRefere": "OrderReference",
 }
 
 
@@ -347,7 +362,11 @@ def _ensure_delivery_line_table_exists(conn) -> None:
 
     cursor.execute(_EXISTING_COLUMNS_SQL, (table_unquoted,))
     existing = {row[0]: row[1] for row in cursor.fetchall()}
-    _rename_legacy_columns(conn, table_unquoted, existing, _DELIVERY_LINE_LEGACY_RENAMES)
+    renamed = _rename_legacy_columns(conn, table_unquoted, existing, _DELIVERY_LINE_LEGACY_RENAMES)
+    if renamed:
+        cursor.execute(_EXISTING_COLUMNS_SQL, (table_unquoted,))
+        existing = {row[0]: row[1] for row in cursor.fetchall()}
+    _rename_legacy_columns(conn, table_unquoted, existing, _DELIVERY_LINE_RENAME_TO_FULL_NAMES)
 
     _add_missing_columns(conn, _delivery_line_table_name, table_unquoted, _DELIVERY_LINE_EXPECTED_COLUMNS)
     _delivery_line_table_ensured = True

@@ -463,25 +463,28 @@ CREATE TABLE delivery_asten_2026 (
     CONSTRAINT UQ_delivery_asten_2026_dedup UNIQUE ([id réception])
 );
 
+-- Schéma anglais (noms complets exacts demandés le 2026-11-25) : migré automatiquement par le
+-- code si la table existe déjà avec l'ancien schéma français ou le schéma intermédiaire abrégé
+-- (cf. delivery_db_writer._rename_legacy_columns) — jamais besoin d'exécuter de SQL à la main.
 CREATE TABLE delivery_line_asten_2026 (
     id                      BIGINT IDENTITY(1,1) PRIMARY KEY,
-    [id réception]          NVARCHAR(50)    NOT NULL,  -- référence delivery_asten_2026.[id réception]
-    [n° bon livraison]      NVARCHAR(50)    NULL,  -- lisible, extrait de delivery.name (RPOS ne l'expose pas séparément ici)
-    [EAN]                   NVARCHAR(50)    NOT NULL,
-    [libellé produit]       NVARCHAR(255)   NULL,
-    [département produit]  NVARCHAR(255)   NULL,
-    [quantité commandée]    DECIMAL(18,3)   NULL,
-    [quantité livrée]       DECIMAL(18,3)   NULL,
-    [quantité retournée]    DECIMAL(18,3)   NULL,
-    [prix vente]            DECIMAL(18,4)   NULL,
-    [prix achat T.T.C.]     DECIMAL(18,4)   NULL,
-    [prix achat produit]    DECIMAL(18,4)   NULL,
-    [prix achat H.T.]       DECIMAL(18,4)   NULL,
-    [valorisation H.T.]     DECIMAL(18,4)   NULL,
-    [valorisation T.T.C.]   DECIMAL(18,4)   NULL,
-    [id ligne]              NVARCHAR(50)    NOT NULL,  -- id RPOS, clé anti-doublon
+    [InstanceId]            NVARCHAR(50)    NOT NULL,  -- id RPOS, clé anti-doublon
+    [DeliveryNumber]        NVARCHAR(50)    NULL,  -- lisible, extrait de delivery.name (RPOS ne l'expose pas séparément ici)
+    [DeliveryDate]          DATETIME2       NULL,  -- delivery.date
+    [OrderReference]        NVARCHAR(50)    NULL,  -- NULL : delivery_line.delivery ne contient pas order
+    [ProductEAN]            NVARCHAR(50)    NOT NULL,  -- ean
+    [ProductLabel]          NVARCHAR(255)   NULL,  -- label_1
+    [SupplierName]          NVARCHAR(255)   NULL,  -- résolu par lookup sur delivery_asten_2026.[fournisseur]
+    [SupplierCode]          NVARCHAR(50)    NULL,  -- résolu par lookup sur delivery_asten_2026.[code fournisseur]
+    [BuyingPriceExclTax]    DECIMAL(18,4)   NULL,  -- buying_price_incl_tax
+    [ProductSellingPrice]   DECIMAL(18,4)   NULL,  -- selling_price
+    [Quantity]              DECIMAL(18,3)   NULL,  -- quantity
+    [CreatedAt]             DATETIME2       NULL,  -- row.get("created_at") si RPOS le fournit un jour
+    [UpdatedAt]             DATETIME2       NULL,  -- row.get("updated_at") si RPOS le fournit un jour
+    [StockMove]             NVARCHAR(50)    NULL,  -- réservé, pas encore alimenté
+    [ShopReference]         NVARCHAR(20)    NULL,
     inserted_at             DATETIME2       NOT NULL DEFAULT SYSUTCDATETIME(),
-    CONSTRAINT UQ_delivery_line_asten_2026_dedup UNIQUE ([id ligne])
+    CONSTRAINT UQ_delivery_line_asten_2026_dedup UNIQUE ([InstanceId])
 );
 ```
 
@@ -497,44 +500,49 @@ DB_SUPPLIER_ORDER_TABLE="supplier_order_asten_2026"
 DB_SUPPLIER_ORDER_LINE_TABLE="supplier_order_line_asten_2026"
 ```
 
+Schéma anglais (noms exacts demandés le 2026-11-25) — migré automatiquement par le code si la
+table existe déjà avec l'ancien schéma français ou le schéma intermédiaire abrégé (cf.
+supplier_order_db_writer._rename_legacy_columns) — jamais besoin d'exécuter de SQL à la main.
+
 ```sql
 CREATE TABLE supplier_order_asten_2026 (
-    id                        BIGINT IDENTITY(1,1) PRIMARY KEY,
-    [numéro magasin]          NVARCHAR(20)    NOT NULL,  -- pas de champ shop dans la réponse RPOS, vient de la requête
-    [n° commande]             NVARCHAR(50)    NULL,   -- reference
-    [référence externe]       NVARCHAR(255)   NULL,   -- external_reference
-    [date]                    DATETIME2       NULL,
-    [date validation]         DATETIME2       NULL,   -- validation_date
-    [date livraison prévue]   DATETIME2       NULL,   -- delivery_date
-    [statut]                  NVARCHAR(100)   NULL,   -- status_display
-    [créé par]                NVARCHAR(100)   NULL,   -- created_by
-    [validé par]              NVARCHAR(100)   NULL,   -- validated_by
-    [fournisseur]             NVARCHAR(255)   NULL,   -- supplier.name
-    [code fournisseur]        NVARCHAR(50)    NULL,   -- supplier.code
-    [id commande]             NVARCHAR(50)    NOT NULL,  -- id RPOS, clé anti-doublon
-    inserted_at               DATETIME2       NOT NULL DEFAULT SYSUTCDATETIME(),
-    CONSTRAINT UQ_supplier_order_asten_2026_dedup UNIQUE ([id commande])
+    id                  BIGINT IDENTITY(1,1) PRIMARY KEY,
+    [InstanceId]        NVARCHAR(50)    NOT NULL,  -- id RPOS, clé anti-doublon
+    [CreatedAt]         NVARCHAR(100)   NULL,   -- created_by (renommage, pas une date malgré le nom)
+    [Reference]         NVARCHAR(50)    NULL,   -- reference
+    [ShopReference]     NVARCHAR(20)    NULL,   -- pas de champ shop dans la réponse RPOS, vient de la requête
+    [OrderDate]         DATETIME2       NULL,   -- date
+    [ValidationDate]    DATETIME2       NULL,   -- validation_date
+    [DeliveryDate]      DATETIME2       NULL,   -- delivery_date
+    [SupplierName]      NVARCHAR(255)   NULL,   -- supplier.name
+    [SupplierCode]      NVARCHAR(50)    NULL,   -- supplier.code
+    inserted_at         DATETIME2       NOT NULL DEFAULT SYSUTCDATETIME(),
+    CONSTRAINT UQ_supplier_order_asten_2026_dedup UNIQUE ([InstanceId])
 );
 
 CREATE TABLE supplier_order_line_asten_2026 (
-    id                              BIGINT IDENTITY(1,1) PRIMARY KEY,
-    [id commande]                   NVARCHAR(50)    NOT NULL,  -- référence supplier_order_asten_2026.[id commande]
-    [n° commande]                   NVARCHAR(50)    NULL,   -- order.reference
-    [EAN]                           NVARCHAR(50)    NOT NULL,
-    [libellé produit]               NVARCHAR(255)   NULL,   -- label_1
-    [livré]                         BIT             NULL,   -- is_delivered
-    [quantité commandée]            DECIMAL(18,3)   NULL,   -- quantity
-    [quantité livrée]                DECIMAL(18,3)   NULL,   -- delivered_quantity
-    [quantité restant à livrer]     DECIMAL(18,3)   NULL,   -- quantity_to_be_delivered
-    [prix vente]                    DECIMAL(18,4)   NULL,   -- selling_price
-    [prix achat T.T.C.]             DECIMAL(18,4)   NULL,   -- buying_price_incl_tax
-    [prix achat produit]            DECIMAL(18,4)   NULL,   -- product_buying_price
-    [prix achat H.T.]               DECIMAL(18,4)   NULL,   -- buying_price_excl_tax
-    [valorisation H.T.]             DECIMAL(18,4)   NULL,   -- valorisation
-    [valorisation T.T.C.]           DECIMAL(18,4)   NULL,   -- valorisation_incl_tax
-    [id ligne]                      NVARCHAR(50)    NOT NULL,  -- id RPOS, clé anti-doublon
-    inserted_at                     DATETIME2       NOT NULL DEFAULT SYSUTCDATETIME(),
-    CONSTRAINT UQ_supplier_order_line_asten_2026_dedup UNIQUE ([id ligne])
+    id                          BIGINT IDENTITY(1,1) PRIMARY KEY,
+    [InstanceId]                NVARCHAR(50)    NOT NULL,  -- id RPOS, clé anti-doublon
+    [IsDelivered]               BIT             NULL,   -- is_delivered
+    [DeliveredQuantity]         DECIMAL(18,3)   NULL,   -- delivered_quantity
+    [QuantityToBeDelivered]     DECIMAL(18,3)   NULL,   -- quantity_to_be_delivered
+    [Valorisation]              DECIMAL(18,4)   NULL,   -- valorisation
+    [ValorisationInclTax]       DECIMAL(18,4)   NULL,   -- valorisation_incl_tax
+    [EAN]                       NVARCHAR(50)    NOT NULL,  -- ean
+    [ProductLabel]              NVARCHAR(255)   NULL,   -- label_1
+    [BuyingPriceInclTax]        DECIMAL(18,4)   NULL,   -- buying_price_incl_tax
+    [ProductBuyingPrice]        DECIMAL(18,4)   NULL,   -- product_buying_price
+    [Quantity]                  DECIMAL(18,3)   NULL,   -- quantity
+    [OrderingUnit]              NVARCHAR(50)    NULL,   -- ordering_unit
+    [ProductOrderingUnit]       NVARCHAR(50)    NULL,   -- product_ordering_unit
+    [BuyingPriceExclTax]        DECIMAL(18,4)   NULL,   -- buying_price_excl_tax
+    [SellingPrice]              DECIMAL(18,4)   NULL,   -- selling_price
+    [SupplierReference]         NVARCHAR(50)    NULL,   -- supplier_reference
+    [OrderReference]            NVARCHAR(50)    NULL,   -- order.reference
+    [CreatedAt]                 DATETIME2       NULL,   -- row.get("created_at") si RPOS le fournit
+    [UpdatedAt]                 DATETIME2       NULL,   -- row.get("updated_at") si RPOS le fournit
+    inserted_at                 DATETIME2       NOT NULL DEFAULT SYSUTCDATETIME(),
+    CONSTRAINT UQ_supplier_order_line_asten_2026_dedup UNIQUE ([InstanceId])
 );
 ```
 

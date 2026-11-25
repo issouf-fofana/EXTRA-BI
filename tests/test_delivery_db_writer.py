@@ -59,9 +59,10 @@ class FakeCursor:
             "date validation", "validé", "créé par", "validé par", "statut commande",
             "quantité totale", "montant total H.T.", "fournisseur", "code fournisseur",
             "n° commande", "nom commande", "date commande", "id réception",
-            "InstanceId", "DeliveryNum", "DeliveryDate", "OrderRefere", "ProductEAN",
-            "ProductLabe", "SupplierNam", "SupplierCod", "BuyingPrice", "ProductSelli",
-            "Quantity", "CreatedAt", "UpdatedAt", "StockMove", "ShopReference",
+            "InstanceId", "DeliveryNumber", "DeliveryDate", "OrderReference", "ProductEAN",
+            "ProductLabel", "SupplierName", "SupplierCode", "BuyingPriceExclTax",
+            "ProductSellingPrice", "Quantity", "CreatedAt", "UpdatedAt", "StockMove",
+            "ShopReference",
         }
         # L'en-tête [id réception]/[n° bon livraison] est partagée avec delivery_asten_2026
         # (pas une colonne de delivery_line) — gardée ci-dessus par défaut pour ne pas casser les
@@ -368,7 +369,9 @@ class TestLegacyColumnRename(unittest.TestCase):
         delivery_db_writer._delivery_table_ensured = False
         delivery_db_writer._delivery_line_table_ensured = False
 
-    def test_legacy_table_gets_columns_renamed_not_recreated(self):
+    def test_legacy_french_table_gets_columns_renamed_to_full_names_in_one_pass(self):
+        """Table jamais migrée (ancien schéma français d'origine) : les deux migrations en
+        chaîne (français -> abrégé -> noms complets) doivent s'appliquer dans le même appel."""
         legacy_columns = {
             "id réception", "n° bon livraison", "EAN", "libellé produit",
             "département produit", "quantité commandée", "quantité livrée",
@@ -379,19 +382,41 @@ class TestLegacyColumnRename(unittest.TestCase):
         with mock.patch.object(delivery_db_writer, "_connection", return_value=fake_conn):
             delivery_db_writer.insert_delivery_line_rows("035", make_delivery_line_rows(1))
 
-        renames = fake_conn.cursor_obj.rename_calls
-        self.assertEqual(len(renames), 7)
-        renamed_text = " ".join(renames)
+        renamed_text = " ".join(fake_conn.cursor_obj.rename_calls)
         self.assertIn("[id réception]", renamed_text)
         self.assertIn("InstanceId", renamed_text)
         self.assertIn("[n° bon livraison]", renamed_text)
-        self.assertIn("DeliveryNum", renamed_text)
+        self.assertIn("DeliveryNumber", renamed_text)
+        self.assertIn("ProductLabel", renamed_text)
+        # SupplierNam/SupplierCod n'existent pas dans l'ancien schéma français (le fournisseur
+        # est résolu par lookup, jamais stocké directement sur delivery_line) : rien à renommer
+        # pour ces deux-là tant que les colonnes n'ont jamais été créées.
+        self.assertNotIn("SupplierNam", renamed_text)
 
-    def test_already_migrated_table_is_not_renamed_again(self):
-        new_columns = {
+    def test_abbreviated_schema_table_gets_renamed_to_full_names(self):
+        """Table déjà migrée vers le schéma abrégé (commit 143b7fb) mais pas encore vers les
+        noms complets du 2026-11-25 : seule la 2e migration doit s'appliquer."""
+        abbreviated_columns = {
             "InstanceId", "DeliveryNum", "DeliveryDate", "OrderRefere", "ProductEAN",
             "ProductLabe", "SupplierNam", "SupplierCod", "BuyingPrice", "ProductSelli",
             "Quantity", "CreatedAt", "UpdatedAt", "StockMove", "ShopReference",
+        }
+        fake_conn = FakeConnection(existing_columns=abbreviated_columns)
+        with mock.patch.object(delivery_db_writer, "_connection", return_value=fake_conn):
+            delivery_db_writer.insert_delivery_line_rows("035", make_delivery_line_rows(1))
+
+        renames = fake_conn.cursor_obj.rename_calls
+        self.assertEqual(len(renames), 7)
+        renamed_text = " ".join(renames)
+        self.assertIn("[DeliveryNum]", renamed_text)
+        self.assertIn("DeliveryNumber", renamed_text)
+
+    def test_already_migrated_table_is_not_renamed_again(self):
+        new_columns = {
+            "InstanceId", "DeliveryNumber", "DeliveryDate", "OrderReference", "ProductEAN",
+            "ProductLabel", "SupplierName", "SupplierCode", "BuyingPriceExclTax",
+            "ProductSellingPrice", "Quantity", "CreatedAt", "UpdatedAt", "StockMove",
+            "ShopReference",
         }
         fake_conn = FakeConnection(existing_columns=new_columns)
         with mock.patch.object(delivery_db_writer, "_connection", return_value=fake_conn):
