@@ -67,14 +67,7 @@ class FakeCursor:
 
     def execute(self, sql, params=None):
         self.executed.append((sql, params))
-        if "SELECT COUNT" in sql and "IN (" in sql:
-            count = sum(1 for k in params if ("line", k) in self._dedup_keys)
-            self._pending_fetchone = (count,)
-        elif "SELECT COUNT" in sql:
-            key = params[0]
-            count = sum(1 for k in self._dedup_keys if k[0] == "order_shop" and k[1] == key)
-            self._pending_fetchone = (count,)
-        elif "INFORMATION_SCHEMA.COLUMNS" in sql:
+        if "INFORMATION_SCHEMA.COLUMNS" in sql:
             self._pending_fetchall = [(name, 4) for name in self._existing_columns]
         elif sql.strip().startswith("EXEC sp_rename"):
             self.rename_calls.append(sql)
@@ -89,28 +82,24 @@ class FakeCursor:
             start = sql.index("[") + 1
             end = sql.index("]", start)
             self._existing_columns.add(sql[start:end])
-        elif "WHERE NOT EXISTS" in sql:
+        elif sql.strip().startswith("MERGE"):
             row_index = self._insert_execute_count
             self._insert_execute_count += 1
             if self._fail_row_index is not None and row_index == self._fail_row_index:
                 raise RuntimeError("valeur invalide pour cette ligne (simulation)")
-            self._apply_insert(params)
-
-    def _apply_insert(self, params):
-        self._route_dedup(params)
+            self._route_dedup(params)
 
     def _route_dedup(self, params):
-        # supplier_order : (order_id, created_at, reference, shop_ref, ..., order_id) ->
-        #   10 valeurs (9 colonnes + 1 WHERE)
-        # supplier_order_line : (line_id, ..., line_id) -> 20 valeurs (19 colonnes + 1 WHERE)
-        if len(params) == 10:
+        # supplier_order : src.id(1) + SET(8) + VALUES(9) = 18 valeurs
+        # supplier_order_line : src.id(1) + SET(18) + VALUES(19) = 38 valeurs
+        if len(params) == 18:
             order_id, shop_ref = params[0], params[3]
             id_key = ("order_id", order_id)
             if id_key not in self._dedup_keys:
                 self._dedup_keys.add(id_key)
                 self._dedup_keys.add(("order_shop", shop_ref, order_id))
-        elif len(params) == 20:
-            line_id = params[-1]
+        elif len(params) == 38:
+            line_id = params[0]
             id_key = ("line", line_id)
             if id_key not in self._dedup_keys:
                 self._dedup_keys.add(id_key)
@@ -206,9 +195,8 @@ class TestInsertSupplierOrderRows(unittest.TestCase):
         with mock.patch.object(supplier_order_db_writer, "_connection", return_value=fake_conn):
             supplier_order_db_writer.insert_supplier_order_rows("035", make_supplier_order_rows(2))
         sql, params_list = fake_conn.cursor_obj.executemany_calls[0]
-        self.assertIn("WHERE NOT EXISTS", sql)
-        self.assertIn("[InstanceId] = ?", sql)
-        self.assertEqual(params_list[0][-1], "order-0")
+        self.assertIn("MERGE", sql)
+        self.assertIn("[InstanceId] = src.[InstanceId]", sql)
         self.assertEqual(params_list[0][0], "order-0")
 
     def test_commits_once_all_rows_succeed(self):
@@ -224,12 +212,14 @@ class TestInsertSupplierOrderRows(unittest.TestCase):
             inserted = supplier_order_db_writer.insert_supplier_order_rows("035", make_supplier_order_rows(3))
         self.assertEqual(inserted, 3)
 
-    def test_duplicate_order_id_not_counted_twice(self):
+    def test_duplicate_order_id_is_updated_not_skipped(self):
+        """Avec l'upsert (MERGE), une commande déjà en base n'est plus ignorée : elle est mise
+        à jour (statut, quantités, etc.), donc comptée dans le nombre de lignes traitées."""
         fake_conn = FakeConnection()
         with mock.patch.object(supplier_order_db_writer, "_connection", return_value=fake_conn):
             supplier_order_db_writer.insert_supplier_order_rows("035", make_supplier_order_rows(3))
-            inserted_second_time = supplier_order_db_writer.insert_supplier_order_rows("035", make_supplier_order_rows(3))
-        self.assertEqual(inserted_second_time, 0)
+            processed_second_time = supplier_order_db_writer.insert_supplier_order_rows("035", make_supplier_order_rows(3))
+        self.assertEqual(processed_second_time, 3)
 
     def test_all_rows_invalid_does_not_open_connection(self):
         rows = [{"id": None}]
@@ -284,11 +274,10 @@ class TestInsertSupplierOrderLineRows(unittest.TestCase):
         with mock.patch.object(supplier_order_db_writer, "_connection", return_value=fake_conn):
             supplier_order_db_writer.insert_supplier_order_line_rows("035", make_supplier_order_line_rows(2))
         sql, params_list = fake_conn.cursor_obj.executemany_calls[0]
-        self.assertIn("WHERE NOT EXISTS", sql)
-        self.assertIn("[InstanceId] = ?", sql)
-        self.assertEqual(params_list[0][-1], "line-0")
-        self.assertEqual(params_list[0][0], "line-0")  # InstanceId
-        self.assertEqual(params_list[0][16], "CMD0")  # OrderReference (order.reference)
+        self.assertIn("MERGE", sql)
+        self.assertIn("[InstanceId] = src.[InstanceId]", sql)
+        self.assertEqual(params_list[0][0], "line-0")  # src.[InstanceId]
+        self.assertEqual(params_list[0][16], "CMD0")  # OrderReference (SET, order.reference)
 
     def test_commits_once_all_rows_succeed(self):
         fake_conn = FakeConnection()
@@ -303,12 +292,15 @@ class TestInsertSupplierOrderLineRows(unittest.TestCase):
             inserted = supplier_order_db_writer.insert_supplier_order_line_rows("035", make_supplier_order_line_rows(3))
         self.assertEqual(inserted, 3)
 
-    def test_duplicate_line_id_not_counted_twice(self):
+    def test_duplicate_line_id_is_updated_not_skipped(self):
+        """Avec l'upsert (MERGE), une ligne déjà en base n'est plus ignorée : elle est mise à
+        jour (IsDelivered, DeliveredQuantity, etc.), donc comptée dans le nombre de lignes
+        traitées."""
         fake_conn = FakeConnection()
         with mock.patch.object(supplier_order_db_writer, "_connection", return_value=fake_conn):
             supplier_order_db_writer.insert_supplier_order_line_rows("035", make_supplier_order_line_rows(3))
-            inserted_second_time = supplier_order_db_writer.insert_supplier_order_line_rows("035", make_supplier_order_line_rows(3))
-        self.assertEqual(inserted_second_time, 0)
+            processed_second_time = supplier_order_db_writer.insert_supplier_order_line_rows("035", make_supplier_order_line_rows(3))
+        self.assertEqual(processed_second_time, 3)
 
     def test_all_rows_invalid_does_not_open_connection(self):
         rows = [{"id": None, "ean": None, "order": {}}]

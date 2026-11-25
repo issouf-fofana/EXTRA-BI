@@ -432,6 +432,12 @@ réception]` référence `delivery_asten_2026.[id réception]` — jointure appl
 SQL stricte (les deux tables peuvent recevoir leurs lignes dans un ordre quelconque selon la
 pagination RPOS).
 
+**Upsert (pas un simple insert)** : une réception/ligne déjà en base (même clé) est **mise à
+jour** avec les valeurs actuelles de RPOS (`MERGE ... WHEN MATCHED THEN UPDATE ... WHEN NOT
+MATCHED THEN INSERT ...`) au lieu d'être ignorée. Une réception qui change de statut ou de
+quantité livrée entre deux extractions reflète bien son dernier état en base, elle ne reste pas
+figée sur sa toute première version vue.
+
 ```bash
 # Dans .env, en plus de la config ventes/stock déjà vue plus haut
 DB_DELIVERY_TABLE="delivery_asten_2026"
@@ -493,6 +499,10 @@ CREATE TABLE delivery_line_asten_2026 (
 **Deux tables séparées**, miroir exact des deux entités RPOS liées, même principe que
 delivery/delivery_line. `supplier_order_line_asten_2026.[id commande]` référence
 `supplier_order_asten_2026.[id commande]` — jointure applicative, pas une FK SQL stricte.
+
+**Upsert (pas un simple insert)**, même principe que delivery/delivery_line ci-dessus : une
+commande/ligne déjà en base est mise à jour (statut de livraison, quantité livrée, date de
+validation, etc.) plutôt qu'ignorée.
 
 ```bash
 # Dans .env, en plus de la config ventes/stock/réceptions déjà vue plus haut

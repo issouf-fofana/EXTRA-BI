@@ -6,9 +6,11 @@ même configuration .env que db_writer.py/stock_db_writer.py/delivery_db_writer.
 DB_SUPPLIER_ORDER_LINE_TABLE="supplier_order_line_asten_2026"), même principe que
 delivery_asten_2026/delivery_line_asten_2026.
 
-Anti-doublon sur [id commande]/[id ligne] (UUID RPOS, chacun unique dans son entité) via
-INSERT ... WHERE NOT EXISTS, une seule transaction par appel (un appel = une tranche de synchro,
-cf. run_supplier_order.py). supplier_order_line_asten_2026.[id commande] référence
+Upsert sur [id commande]/[id ligne] (UUID RPOS, chacun unique dans son entité) via MERGE (UPDATE
+si la clé existe déjà, INSERT sinon) — une commande/ligne réextraite après un changement de
+statut, de quantité livrée, etc. est bien mise à jour, pas ignorée. Une seule transaction par
+appel (un appel = une tranche de synchro, cf. run_supplier_order.py).
+supplier_order_line_asten_2026.[id commande] référence
 supplier_order_asten_2026.[id commande] — jointure applicative, pas une vraie FK SQL (même
 raison que delivery_line : les deux tables peuvent recevoir leurs lignes dans un ordre
 quelconque selon la pagination RPOS).
@@ -127,18 +129,19 @@ def _numeric(value):
 # l'utilisateur), pas une nouvelle colonne.
 
 _SUPPLIER_ORDER_INSERT_SQL_TEMPLATE = """
-INSERT INTO {table} (
+MERGE {table} WITH (HOLDLOCK) AS target
+USING (SELECT ? AS [InstanceId]) AS src
+ON target.[InstanceId] = src.[InstanceId]
+WHEN MATCHED THEN UPDATE SET
+    [CreatedAt] = ?, [Reference] = ?, [ShopReference] = ?, [OrderDate] = ?,
+    [ValidationDate] = ?, [DeliveryDate] = ?, [SupplierName] = ?, [SupplierCode] = ?
+WHEN NOT MATCHED THEN INSERT (
     [InstanceId], [CreatedAt], [Reference], [ShopReference], [OrderDate], [ValidationDate],
     [DeliveryDate], [SupplierName], [SupplierCode]
-)
-SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
-WHERE NOT EXISTS (
-    SELECT 1 FROM {table}
-    WHERE [InstanceId] = ?
+) VALUES (
+    ?, ?, ?, ?, ?, ?, ?, ?, ?
 );
 """
-
-_SUPPLIER_ORDER_COUNT_SQL_TEMPLATE = "SELECT COUNT(*) FROM {table} WHERE [ShopReference] = ?;"
 
 _SUPPLIER_ORDER_CREATE_TABLE_SQL_TEMPLATE = """
 IF OBJECT_ID(N'dbo.{table_unquoted}', N'U') IS NULL
@@ -183,20 +186,26 @@ _SUPPLIER_ORDER_EXPECTED_COLUMNS = {
 # ExternalRef n'a jamais existé sur cette table (uniquement sur supplier_order_asten_2026).
 
 _SUPPLIER_ORDER_LINE_INSERT_SQL_TEMPLATE = """
-INSERT INTO {table} (
+MERGE {table} WITH (HOLDLOCK) AS target
+USING (SELECT ? AS [InstanceId]) AS src
+ON target.[InstanceId] = src.[InstanceId]
+WHEN MATCHED THEN UPDATE SET
+    [IsDelivered] = ?, [DeliveredQuantity] = ?, [QuantityToBeDelivered] = ?, [Valorisation] = ?,
+    [ValorisationInclTax] = ?, [EAN] = ?, [ProductLabel] = ?, [BuyingPriceInclTax] = ?,
+    [ProductBuyingPrice] = ?, [Quantity] = ?, [OrderingUnit] = ?, [ProductOrderingUnit] = ?,
+    [BuyingPriceExclTax] = ?, [SellingPrice] = ?, [SupplierReference] = ?, [OrderReference] = ?,
+    [CreatedAt] = ?, [UpdatedAt] = ?
+WHEN NOT MATCHED THEN INSERT (
     [InstanceId], [IsDelivered], [DeliveredQuantity], [QuantityToBeDelivered], [Valorisation],
     [ValorisationInclTax], [EAN], [ProductLabel], [BuyingPriceInclTax], [ProductBuyingPrice],
     [Quantity], [OrderingUnit], [ProductOrderingUnit], [BuyingPriceExclTax], [SellingPrice],
     [SupplierReference], [OrderReference], [CreatedAt], [UpdatedAt]
-)
-SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-WHERE NOT EXISTS (
-    SELECT 1 FROM {table}
-    WHERE [InstanceId] = ?
+) VALUES (
+    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 );
 """
-# 19 colonnes listées -> 19 "?" dans SELECT + 1 "?" pour le WHERE = 20 placeholders au total,
-# matchés par les 20 valeurs construites dans params_list (insert_supplier_order_line_rows).
+# src.[InstanceId] (1) + SET ... (18) + VALUES (19, [InstanceId] en premier) = 38 placeholders
+# au total, matchés par les valeurs construites dans params_list (insert_supplier_order_line_rows).
 
 _SUPPLIER_ORDER_LINE_CREATE_TABLE_SQL_TEMPLATE = """
 IF OBJECT_ID(N'dbo.{table_unquoted}', N'U') IS NULL
@@ -423,15 +432,15 @@ def _split_valid_supplier_order_line_rows(rows: list) -> tuple:
 
 
 def insert_supplier_order_rows(shop_reference: str, rows: list) -> int:
-    """Insère les en-têtes de commande fournisseur (dicts bruts RPOS /api/supplier_order/) pour
-    un magasin donné, dans une seule transaction. Retourne le nombre de lignes effectivement
-    insérées (hors doublons et hors lignes sans id)."""
+    """Upsert des en-têtes de commande fournisseur (dicts bruts RPOS /api/supplier_order/) pour
+    un magasin donné, dans une seule transaction : une ligne déjà en base (même [InstanceId])
+    est mise à jour avec les valeurs actuelles de RPOS au lieu d'être ignorée. Retourne le
+    nombre de lignes traitées (insérées ou mises à jour), hors lignes sans id."""
     valid_rows, _skipped_invalid = _split_valid_supplier_order_rows(rows)
     if not valid_rows:
         return 0
 
     sql = _SUPPLIER_ORDER_INSERT_SQL_TEMPLATE.format(table=_supplier_order_table_name())
-    count_sql = _SUPPLIER_ORDER_COUNT_SQL_TEMPLATE.format(table=_supplier_order_table_name())
     conn = _connection()
     try:
         _ensure_supplier_order_table_exists(conn)
@@ -440,9 +449,6 @@ def insert_supplier_order_rows(shop_reference: str, rows: list) -> int:
             cursor.fast_executemany = True
         except AttributeError:
             pass
-
-        cursor.execute(count_sql, (shop_reference,))
-        count_before = cursor.fetchone()[0]
 
         REF_MAX_LEN = 50
         USER_MAX_LEN = 100
@@ -454,8 +460,7 @@ def insert_supplier_order_rows(shop_reference: str, rows: list) -> int:
         for row in valid_rows:
             supplier = row.get("supplier") or {}
             order_id = _scalar(row.get("id"), max_len=ORDER_ID_MAX_LEN)
-            params_list.append((
-                order_id,
+            common = (
                 _scalar(row.get("created_by"), max_len=USER_MAX_LEN),
                 _scalar(row.get("reference"), max_len=REF_MAX_LEN),
                 shop_reference,
@@ -464,8 +469,9 @@ def insert_supplier_order_rows(shop_reference: str, rows: list) -> int:
                 _format_date(row.get("delivery_date")),
                 _scalar(supplier.get("name"), max_len=SUPPLIER_NAME_MAX_LEN),
                 _scalar(supplier.get("code"), max_len=SUPPLIER_CODE_MAX_LEN),
-                order_id,
-            ))
+            )
+            # src.[InstanceId] (1) + SET ... (8) + VALUES (9, [InstanceId] en premier) = 18.
+            params_list.append((order_id,) + common + (order_id,) + common)
         try:
             cursor.executemany(sql, params_list)
         except Exception as batch_err:
@@ -481,11 +487,8 @@ def insert_supplier_order_rows(shop_reference: str, rows: list) -> int:
                         f"Reference={params[2]!r}, OrderDate={params[4]!r}) : {row_err}"
                     ) from batch_err
 
-        cursor.execute(count_sql, (shop_reference,))
-        count_after = cursor.fetchone()[0]
-
         conn.commit()
-        return count_after - count_before
+        return len(params_list)
     except Exception:
         conn.rollback()
         raise
@@ -494,9 +497,11 @@ def insert_supplier_order_rows(shop_reference: str, rows: list) -> int:
 
 
 def insert_supplier_order_line_rows(shop_reference: str, rows: list) -> int:
-    """Insère les lignes d'article commandées (dicts bruts RPOS /api/supplier_order_line/) pour
-    un magasin donné, dans une seule transaction. Retourne le nombre de lignes effectivement
-    insérées (hors doublons et hors lignes sans id/ean/order parent).
+    """Upsert des lignes d'article commandées (dicts bruts RPOS /api/supplier_order_line/) pour
+    un magasin donné, dans une seule transaction : une ligne déjà en base (même [InstanceId])
+    est mise à jour avec les valeurs actuelles de RPOS (IsDelivered, DeliveredQuantity, etc.) au
+    lieu d'être ignorée. Retourne le nombre de lignes traitées (insérées ou mises à jour), hors
+    lignes sans id/ean/order parent.
 
     shop_reference n'est pas une colonne de cette table (pas de magasin direct sur une ligne
     d'article commandée — seulement sur sa commande parente), gardé en paramètre uniquement pour
@@ -506,7 +511,6 @@ def insert_supplier_order_line_rows(shop_reference: str, rows: list) -> int:
         return 0
 
     sql = _SUPPLIER_ORDER_LINE_INSERT_SQL_TEMPLATE.format(table=_supplier_order_line_table_name())
-    table = _supplier_order_line_table_name()
     conn = _connection()
     try:
         _ensure_supplier_order_line_table_exists(conn)
@@ -523,18 +527,11 @@ def insert_supplier_order_line_rows(shop_reference: str, rows: list) -> int:
         SUPPLIER_REF_MAX_LEN = 50
         LINE_ID_MAX_LEN = 50
 
-        line_ids = [_scalar(row.get("id"), max_len=LINE_ID_MAX_LEN) for row in valid_rows]
-        placeholders = ", ".join("?" for _ in line_ids)
-        count_sql = f"SELECT COUNT(*) FROM {table} WHERE [InstanceId] IN ({placeholders});"
-        cursor.execute(count_sql, line_ids)
-        count_before = cursor.fetchone()[0]
-
         params_list = []
         for row in valid_rows:
             order = row.get("order") or {}
             line_id = _scalar(row.get("id"), max_len=LINE_ID_MAX_LEN)
-            params_list.append((
-                line_id,
+            common = (
                 row.get("is_delivered"),
                 _numeric(row.get("delivered_quantity")),
                 _numeric(row.get("quantity_to_be_delivered")),
@@ -553,8 +550,9 @@ def insert_supplier_order_line_rows(shop_reference: str, rows: list) -> int:
                 _scalar(order.get("reference"), max_len=REF_MAX_LEN),
                 _format_date(row.get("created_at")),
                 _format_date(row.get("updated_at")),
-                line_id,
-            ))
+            )
+            # src.[InstanceId] (1) + SET ... (18) + VALUES (19, [InstanceId] en premier) = 38.
+            params_list.append((line_id,) + common + (line_id,) + common)
         try:
             cursor.executemany(sql, params_list)
         except Exception as batch_err:
@@ -570,11 +568,8 @@ def insert_supplier_order_line_rows(shop_reference: str, rows: list) -> int:
                         f"EAN={params[6]!r}) : {row_err}"
                     ) from batch_err
 
-        cursor.execute(count_sql, line_ids)
-        count_after = cursor.fetchone()[0]
-
         conn.commit()
-        return count_after - count_before
+        return len(params_list)
     except Exception:
         conn.rollback()
         raise

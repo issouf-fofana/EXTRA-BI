@@ -81,15 +81,6 @@ class FakeCursor:
                 (did, *self._suppliers_by_delivery_id[did])
                 for did in params if did in self._suppliers_by_delivery_id
             ]
-        elif "SELECT COUNT" in sql and "IN (" in sql:
-            # Compte par liste d'[InstanceId] (delivery_line)
-            count = sum(1 for k in params if ("line", k) in self._dedup_keys)
-            self._pending_fetchone = (count,)
-        elif "SELECT COUNT" in sql:
-            # Compte par [numéro magasin] (delivery)
-            key = params[0]
-            count = sum(1 for k in self._dedup_keys if k[0] == "delivery_shop" and k[1] == key)
-            self._pending_fetchone = (count,)
         elif "INFORMATION_SCHEMA.COLUMNS" in sql:
             self._pending_fetchall = [(name, 4) for name in self._existing_columns]
         elif sql.strip().startswith("EXEC sp_rename"):
@@ -105,31 +96,25 @@ class FakeCursor:
             start = sql.index("[") + 1
             end = sql.index("]", start)
             self._existing_columns.add(sql[start:end])
-        elif "WHERE NOT EXISTS" in sql:
+        elif sql.strip().startswith("MERGE"):
             row_index = self._insert_execute_count
             self._insert_execute_count += 1
             if self._fail_row_index is not None and row_index == self._fail_row_index:
                 raise RuntimeError("valeur invalide pour cette ligne (simulation)")
-            self._apply_insert(sql, params)
-
-    def _apply_insert(self, sql, params):
-        self._route_dedup(params)
+            self._route_dedup(params)
 
     def _route_dedup(self, params):
-        # delivery : (shop_ref, ..., delivery_id, delivery_id) -> 19 valeurs (18 colonnes + 1 WHERE)
-        # delivery_line : (line_id, n° BL, ..., shop_ref, line_id) -> 16 valeurs (15 colonnes + 1 WHERE)
-        if len(params) == 19:
-            shop_ref, delivery_id = params[0], params[-1]
-            id_key = ("delivery_id", delivery_id)
-            if id_key not in self._dedup_keys:
-                self._dedup_keys.add(id_key)
-                self._dedup_keys.add(("delivery_shop", shop_ref, delivery_id))
-                self._suppliers_by_delivery_id[delivery_id] = (params[12], params[13])
-        elif len(params) == 16:
-            line_id = params[-1]
-            id_key = ("line", line_id)
-            if id_key not in self._dedup_keys:
-                self._dedup_keys.add(id_key)
+        # delivery : src.id(1) + SET(17) + VALUES(18) = 36 valeurs
+        # delivery_line : src.id(1) + SET(14) + VALUES(15) = 30 valeurs
+        if len(params) == 36:
+            delivery_id = params[0]
+            shop_ref = params[1]
+            self._dedup_keys.add(("delivery_id", delivery_id))
+            self._dedup_keys.add(("delivery_shop", shop_ref, delivery_id))
+            self._suppliers_by_delivery_id[delivery_id] = (params[13], params[14])
+        elif len(params) == 30:
+            line_id = params[0]
+            self._dedup_keys.add(("line", line_id))
 
     def executemany(self, sql, params_list):
         if self._fail_on_executemany:
@@ -222,9 +207,9 @@ class TestInsertDeliveryRows(unittest.TestCase):
         with mock.patch.object(delivery_db_writer, "_connection", return_value=fake_conn):
             delivery_db_writer.insert_delivery_rows("035", make_delivery_rows(2))
         sql, params_list = fake_conn.cursor_obj.executemany_calls[0]
-        self.assertIn("WHERE NOT EXISTS", sql)
-        self.assertIn("[id réception] = ?", sql)
-        self.assertEqual(params_list[0][-1], "delivery-0")
+        self.assertIn("MERGE", sql)
+        self.assertIn("[id réception] = src.[id réception]", sql)
+        self.assertEqual(params_list[0][0], "delivery-0")
 
     def test_commits_once_all_rows_succeed(self):
         fake_conn = FakeConnection()
@@ -239,12 +224,15 @@ class TestInsertDeliveryRows(unittest.TestCase):
             inserted = delivery_db_writer.insert_delivery_rows("035", make_delivery_rows(3))
         self.assertEqual(inserted, 3)
 
-    def test_duplicate_delivery_id_not_counted_twice(self):
+    def test_duplicate_delivery_id_is_updated_not_skipped(self):
+        """Avec l'upsert (MERGE), une ligne déjà en base n'est plus ignorée : elle est mise à
+        jour, donc comptée dans le nombre de lignes traitées (pas 0 comme avec l'ancien
+        INSERT ... WHERE NOT EXISTS)."""
         fake_conn = FakeConnection()
         with mock.patch.object(delivery_db_writer, "_connection", return_value=fake_conn):
             delivery_db_writer.insert_delivery_rows("035", make_delivery_rows(3))
-            inserted_second_time = delivery_db_writer.insert_delivery_rows("035", make_delivery_rows(3))
-        self.assertEqual(inserted_second_time, 0)
+            processed_second_time = delivery_db_writer.insert_delivery_rows("035", make_delivery_rows(3))
+        self.assertEqual(processed_second_time, 3)
 
     def test_all_rows_invalid_does_not_open_connection(self):
         rows = [{"id": None}]
@@ -267,14 +255,6 @@ class TestInsertDeliveryRows(unittest.TestCase):
         self.assertIn("ligne 1", str(ctx.exception))
         self.assertIn("delivery-1", str(ctx.exception))
 
-    def test_table_creation_checked_once_then_cached(self):
-        fake_conn = FakeConnection()
-        with mock.patch.object(delivery_db_writer, "_connection", return_value=fake_conn):
-            delivery_db_writer.insert_delivery_rows("035", make_delivery_rows(1))
-            delivery_db_writer.insert_delivery_rows("110", [{"id": "delivery-other"}])
-        create_statements = [sql for sql, _ in fake_conn.cursor_obj.executed if "CREATE TABLE" in sql]
-        self.assertEqual(len(create_statements), 1)
-
     def test_preexisting_table_missing_column_gets_added(self):
         existing = {
             "nom magasin", "n° bon livraison", "nom réception", "date", "date validation",
@@ -290,6 +270,14 @@ class TestInsertDeliveryRows(unittest.TestCase):
         self.assertIn("numéro magasin", alter_statements[0])
         self.assertIn("NULL", alter_statements[0])
 
+    def test_table_creation_checked_once_then_cached(self):
+        fake_conn = FakeConnection()
+        with mock.patch.object(delivery_db_writer, "_connection", return_value=fake_conn):
+            delivery_db_writer.insert_delivery_rows("035", make_delivery_rows(1))
+            delivery_db_writer.insert_delivery_rows("110", [{"id": "delivery-other"}])
+        create_statements = [sql for sql, _ in fake_conn.cursor_obj.executed if "CREATE TABLE" in sql]
+        self.assertEqual(len(create_statements), 1)
+
 
 class TestInsertDeliveryLineRows(unittest.TestCase):
     def setUp(self):
@@ -301,11 +289,10 @@ class TestInsertDeliveryLineRows(unittest.TestCase):
         with mock.patch.object(delivery_db_writer, "_connection", return_value=fake_conn):
             delivery_db_writer.insert_delivery_line_rows("035", make_delivery_line_rows(2))
         sql, params_list = fake_conn.cursor_obj.executemany_calls[0]
-        self.assertIn("WHERE NOT EXISTS", sql)
-        self.assertIn("[InstanceId] = ?", sql)
-        self.assertEqual(params_list[0][-1], "line-0")
-        self.assertEqual(params_list[0][0], "line-0")  # InstanceId
-        self.assertEqual(params_list[0][14], "035")  # ShopReference
+        self.assertIn("MERGE", sql)
+        self.assertIn("[InstanceId] = src.[InstanceId]", sql)
+        self.assertEqual(params_list[0][0], "line-0")  # src.[InstanceId]
+        self.assertEqual(params_list[0][14], "035")  # ShopReference (SET)
 
     def test_commits_once_all_rows_succeed(self):
         fake_conn = FakeConnection()
@@ -322,8 +309,8 @@ class TestInsertDeliveryLineRows(unittest.TestCase):
             delivery_db_writer.insert_delivery_rows("035", make_delivery_rows(1))
             delivery_db_writer.insert_delivery_line_rows("035", make_delivery_line_rows(1, delivery_id="delivery-0"))
         sql, params_list = fake_conn.cursor_obj.executemany_calls[-1]
-        self.assertEqual(params_list[0][6], "TERRA-CONSULTING")  # SupplierNam
-        self.assertEqual(params_list[0][7], "123196")  # SupplierCod
+        self.assertEqual(params_list[0][6], "TERRA-CONSULTING")  # SupplierName (SET)
+        self.assertEqual(params_list[0][7], "123196")  # SupplierCode (SET)
 
     def test_returns_count_based_on_before_after(self):
         fake_conn = FakeConnection()
@@ -331,12 +318,14 @@ class TestInsertDeliveryLineRows(unittest.TestCase):
             inserted = delivery_db_writer.insert_delivery_line_rows("035", make_delivery_line_rows(3))
         self.assertEqual(inserted, 3)
 
-    def test_duplicate_line_id_not_counted_twice(self):
+    def test_duplicate_line_id_is_updated_not_skipped(self):
+        """Avec l'upsert (MERGE), une ligne déjà en base n'est plus ignorée : elle est mise à
+        jour, donc comptée dans le nombre de lignes traitées."""
         fake_conn = FakeConnection()
         with mock.patch.object(delivery_db_writer, "_connection", return_value=fake_conn):
             delivery_db_writer.insert_delivery_line_rows("035", make_delivery_line_rows(3))
-            inserted_second_time = delivery_db_writer.insert_delivery_line_rows("035", make_delivery_line_rows(3))
-        self.assertEqual(inserted_second_time, 0)
+            processed_second_time = delivery_db_writer.insert_delivery_line_rows("035", make_delivery_line_rows(3))
+        self.assertEqual(processed_second_time, 3)
 
     def test_all_rows_invalid_does_not_open_connection(self):
         rows = [{"id": None, "ean": None, "delivery": {}}]

@@ -6,9 +6,11 @@ vide/absent), même configuration .env que db_writer.py/stock_db_writer.py
 décision explicite de l'utilisateur le 2026-11-23 : miroir des deux entités RPOS, reliées comme
 en SQL classique).
 
-Anti-doublon sur [id réception]/[id ligne] (UUID RPOS, chacun unique dans son entité) via
-INSERT ... WHERE NOT EXISTS, une seule transaction par appel (un appel = une tranche de synchro,
-cf. run_delivery.py). delivery_line_asten_2026.[id réception] référence
+Upsert sur [id réception]/[id ligne] (UUID RPOS, chacun unique dans son entité) via MERGE (UPDATE
+si la clé existe déjà, INSERT sinon) — une réception/ligne réextraite après un changement de
+statut, de quantité livrée, etc. est bien mise à jour, pas ignorée. Une seule transaction par
+appel (un appel = une tranche de synchro, cf. run_delivery.py).
+delivery_line_asten_2026.[id réception] référence
 delivery_asten_2026.[id réception] — jointure applicative, pas une vraie FK SQL (les deux tables
 peuvent recevoir leurs lignes dans un ordre quelconque selon la pagination RPOS, une FK stricte
 romprait l'insertion si une ligne arrive avant son en-tête).
@@ -118,20 +120,23 @@ def _numeric(value):
 # --- Table delivery_asten_2026 (en-têtes de réception) -----------------------------------
 
 _DELIVERY_INSERT_SQL_TEMPLATE = """
-INSERT INTO {table} (
+MERGE {table} WITH (HOLDLOCK) AS target
+USING (SELECT ? AS [id réception]) AS src
+ON target.[id réception] = src.[id réception]
+WHEN MATCHED THEN UPDATE SET
+    [numéro magasin] = ?, [nom magasin] = ?, [n° bon livraison] = ?, [nom réception] = ?,
+    [date] = ?, [date validation] = ?, [validé] = ?, [créé par] = ?, [validé par] = ?,
+    [statut commande] = ?, [quantité totale] = ?, [montant total H.T.] = ?, [fournisseur] = ?,
+    [code fournisseur] = ?, [n° commande] = ?, [nom commande] = ?, [date commande] = ?
+WHEN NOT MATCHED THEN INSERT (
     [numéro magasin], [nom magasin], [n° bon livraison], [nom réception], [date],
     [date validation], [validé], [créé par], [validé par], [statut commande],
     [quantité totale], [montant total H.T.], [fournisseur], [code fournisseur],
     [n° commande], [nom commande], [date commande], [id réception]
-)
-SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-WHERE NOT EXISTS (
-    SELECT 1 FROM {table}
-    WHERE [id réception] = ?
+) VALUES (
+    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 );
 """
-
-_DELIVERY_COUNT_SQL_TEMPLATE = "SELECT COUNT(*) FROM {table} WHERE [numéro magasin] = ?;"
 
 _DELIVERY_CREATE_TABLE_SQL_TEMPLATE = """
 IF OBJECT_ID(N'dbo.{table_unquoted}', N'U') IS NULL
@@ -197,15 +202,20 @@ _DELIVERY_EXPECTED_COLUMNS = {
 # mouvements de stock).
 
 _DELIVERY_LINE_INSERT_SQL_TEMPLATE = """
-INSERT INTO {table} (
+MERGE {table} WITH (HOLDLOCK) AS target
+USING (SELECT ? AS [InstanceId]) AS src
+ON target.[InstanceId] = src.[InstanceId]
+WHEN MATCHED THEN UPDATE SET
+    [DeliveryNumber] = ?, [DeliveryDate] = ?, [OrderReference] = ?, [ProductEAN] = ?,
+    [ProductLabel] = ?, [SupplierName] = ?, [SupplierCode] = ?, [BuyingPriceExclTax] = ?,
+    [ProductSellingPrice] = ?, [Quantity] = ?, [CreatedAt] = ?, [UpdatedAt] = ?,
+    [StockMove] = ?, [ShopReference] = ?
+WHEN NOT MATCHED THEN INSERT (
     [InstanceId], [DeliveryNumber], [DeliveryDate], [OrderReference], [ProductEAN],
     [ProductLabel], [SupplierName], [SupplierCode], [BuyingPriceExclTax], [ProductSellingPrice],
     [Quantity], [CreatedAt], [UpdatedAt], [StockMove], [ShopReference]
-)
-SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-WHERE NOT EXISTS (
-    SELECT 1 FROM {table}
-    WHERE [InstanceId] = ?
+) VALUES (
+    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 );
 """
 
@@ -397,15 +407,17 @@ def _split_valid_delivery_line_rows(rows: list) -> tuple:
 
 
 def insert_delivery_rows(shop_reference: str, rows: list) -> int:
-    """Insère les en-têtes de réception (dicts bruts RPOS /api/delivery/) pour un magasin
-    donné, dans une seule transaction. Retourne le nombre de lignes effectivement insérées (hors
-    doublons et hors lignes sans id)."""
+    """Upsert des en-têtes de réception (dicts bruts RPOS /api/delivery/) pour un magasin donné,
+    dans une seule transaction : une ligne déjà en base (même [id réception]) est mise à jour
+    avec les valeurs actuelles de RPOS (statut, validation, quantités, etc.) au lieu d'être
+    ignorée — une réception reçue en plusieurs passes (status 1 puis 2) reflète bien son dernier
+    état. Retourne le nombre de lignes traitées (insérées ou mises à jour), hors lignes sans
+    id."""
     valid_rows, _skipped_invalid = _split_valid_delivery_rows(rows)
     if not valid_rows:
         return 0
 
     sql = _DELIVERY_INSERT_SQL_TEMPLATE.format(table=_delivery_table_name())
-    count_sql = _DELIVERY_COUNT_SQL_TEMPLATE.format(table=_delivery_table_name())
     conn = _connection()
     try:
         _ensure_delivery_table_exists(conn)
@@ -414,9 +426,6 @@ def insert_delivery_rows(shop_reference: str, rows: list) -> int:
             cursor.fast_executemany = True
         except AttributeError:
             pass
-
-        cursor.execute(count_sql, (shop_reference,))
-        count_before = cursor.fetchone()[0]
 
         NAME_MAX_LEN = 250
         BL_MAX_LEN = 50
@@ -438,8 +447,7 @@ def insert_delivery_rows(shop_reference: str, rows: list) -> int:
             # traitement dans delivery_csv_writer.py (_order_status_label).
             order_status_label = order_status.get("display_name") if isinstance(order_status, dict) else order_status
             delivery_id = _scalar(row.get("id"), max_len=DELIVERY_ID_MAX_LEN)
-            params_list.append((
-                shop_reference,
+            common = (
                 _scalar(shop.get("name"), max_len=NAME_MAX_LEN),
                 _scalar(row.get("delivery_number"), max_len=BL_MAX_LEN),
                 _scalar(row.get("name"), max_len=NAME_MAX_LEN),
@@ -456,9 +464,10 @@ def insert_delivery_rows(shop_reference: str, rows: list) -> int:
                 _scalar(order.get("reference"), max_len=ORDER_REF_MAX_LEN),
                 _scalar(order.get("name"), max_len=NAME_MAX_LEN),
                 _format_date(order.get("date")),
-                delivery_id,
-                delivery_id,
-            ))
+            )
+            # src.[id réception] (1) + SET ... (17, dans l'ordre du UPDATE) + VALUES (18, incl.
+            # [id réception] en dernier) = 36 placeholders au total.
+            params_list.append((delivery_id,) + (shop_reference,) + common + (shop_reference,) + common + (delivery_id,))
         try:
             cursor.executemany(sql, params_list)
         except Exception as batch_err:
@@ -470,15 +479,12 @@ def insert_delivery_rows(shop_reference: str, rows: list) -> int:
                 except Exception as row_err:
                     conn.rollback()
                     raise RuntimeError(
-                        f"Insertion DB échouée sur la ligne {i} (id réception={params[17]!r}, "
-                        f"n° BL={params[2]!r}, date={params[4]!r}) : {row_err}"
+                        f"Insertion DB échouée sur la ligne {i} (id réception={params[0]!r}, "
+                        f"n° BL={params[3]!r}, date={params[5]!r}) : {row_err}"
                     ) from batch_err
 
-        cursor.execute(count_sql, (shop_reference,))
-        count_after = cursor.fetchone()[0]
-
         conn.commit()
-        return count_after - count_before
+        return len(params_list)
     except Exception:
         conn.rollback()
         raise
@@ -503,15 +509,15 @@ def _lookup_suppliers_by_delivery_id(conn, delivery_ids: list) -> dict:
 
 
 def insert_delivery_line_rows(shop_reference: str, rows: list) -> int:
-    """Insère les lignes d'article reçues (dicts bruts RPOS /api/delivery_line/) pour un
-    magasin donné, dans une seule transaction. Retourne le nombre de lignes effectivement
-    insérées (hors doublons et hors lignes sans id/ean/delivery parent)."""
+    """Upsert des lignes d'article reçues (dicts bruts RPOS /api/delivery_line/) pour un magasin
+    donné, dans une seule transaction : une ligne déjà en base (même [InstanceId]) est mise à
+    jour avec les valeurs actuelles de RPOS au lieu d'être ignorée. Retourne le nombre de lignes
+    traitées (insérées ou mises à jour), hors lignes sans id/ean/delivery parent."""
     valid_rows, _skipped_invalid = _split_valid_delivery_line_rows(rows)
     if not valid_rows:
         return 0
 
     sql = _DELIVERY_LINE_INSERT_SQL_TEMPLATE.format(table=_delivery_line_table_name())
-    table = _delivery_line_table_name()
     conn = _connection()
     try:
         _ensure_delivery_line_table_exists(conn)
@@ -521,19 +527,12 @@ def insert_delivery_line_rows(shop_reference: str, rows: list) -> int:
         except AttributeError:
             pass
 
-        DELIVERY_ID_MAX_LEN = 50
         EAN_MAX_LEN = 50
         LABEL_MAX_LEN = 250
         NAME_MAX_LEN = 250
         SUPPLIER_CODE_MAX_LEN = 50
         LINE_ID_MAX_LEN = 50
         BL_MAX_LEN = 50
-
-        line_ids = [_scalar(row.get("id"), max_len=LINE_ID_MAX_LEN) for row in valid_rows]
-        placeholders = ", ".join("?" for _ in line_ids)
-        count_sql = f"SELECT COUNT(*) FROM {table} WHERE [InstanceId] IN ({placeholders});"
-        cursor.execute(count_sql, line_ids)
-        count_before = cursor.fetchone()[0]
 
         suppliers_by_delivery_id = _lookup_suppliers_by_delivery_id(
             conn, [(row.get("delivery") or {}).get("id") for row in valid_rows]
@@ -545,11 +544,10 @@ def insert_delivery_line_rows(shop_reference: str, rows: list) -> int:
             delivery_id = delivery.get("id")
             supplier_name, supplier_code = suppliers_by_delivery_id.get(delivery_id, (None, None))
             line_id = _scalar(row.get("id"), max_len=LINE_ID_MAX_LEN)
-            params_list.append((
-                line_id,
+            common = (
                 _scalar(_bl_number_from_delivery_name(delivery.get("name")), max_len=BL_MAX_LEN),
                 _format_date(delivery.get("date")),
-                None,  # OrderRefere : pas de order dans delivery_line.delivery (confirmé 2026-11-23)
+                None,  # OrderReference : pas de order dans delivery_line.delivery (confirmé 2026-11-23)
                 _scalar(row.get("ean"), max_len=EAN_MAX_LEN),
                 _scalar(row.get("label_1"), max_len=LABEL_MAX_LEN),
                 _scalar(supplier_name, max_len=NAME_MAX_LEN),
@@ -561,8 +559,9 @@ def insert_delivery_line_rows(shop_reference: str, rows: list) -> int:
                 _format_date(row.get("updated_at")),
                 None,  # StockMove : réservé, pas encore rempli
                 shop_reference,
-                line_id,
-            ))
+            )
+            # src.[InstanceId] (1) + SET ... (14) + VALUES (15, [InstanceId] en premier) = 30.
+            params_list.append((line_id,) + common + (line_id,) + common)
         try:
             cursor.executemany(sql, params_list)
         except Exception as batch_err:
@@ -578,11 +577,8 @@ def insert_delivery_line_rows(shop_reference: str, rows: list) -> int:
                         f"EAN={params[4]!r}) : {row_err}"
                     ) from batch_err
 
-        cursor.execute(count_sql, line_ids)
-        count_after = cursor.fetchone()[0]
-
         conn.commit()
-        return count_after - count_before
+        return len(params_list)
     except Exception:
         conn.rollback()
         raise
