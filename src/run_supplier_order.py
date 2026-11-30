@@ -100,7 +100,8 @@ def _line_run_key(shop_reference: str, label: str, date_start: datetime, date_en
 
 def _fetch_and_write(shop: dict, date_start: datetime, date_end: datetime, final_path: str,
                       chunk_index: int = None, label: str = "synchro",
-                      period_start: datetime = None, period_end: datetime = None) -> dict:
+                      period_start: datetime = None, period_end: datetime = None,
+                      counters: dict = None) -> dict:
     """Récupère les commandes fournisseur (en-têtes) ET leurs lignes d'article pour la même
     fenêtre, écrit deux fichiers de tranche CSV séparés, insère dans les deux tables SQL si
     configuré. Même mécanisme que run_delivery.py::_fetch_and_write — voir ce fichier pour le
@@ -187,6 +188,13 @@ def _fetch_and_write(shop: dict, date_start: datetime, date_end: datetime, final
         line_skipped = len(all_order_line_rows) - line_inserted
         print(f"{prefix_log} {line_inserted} ligne(s) de commande fournisseur insérée(s) en base ({line_skipped} doublon(s) ignoré(s))")
 
+        # Accumulé au niveau du magasin (plusieurs tranches possibles) — lu ensuite par
+        # _process_shop pour le récap final (demande du 2026-11-30 : nombre inséré en base par
+        # magasin, en plus du nombre récupéré depuis RPOS).
+        if counters is not None:
+            counters["db_order_inserted"] = counters.get("db_order_inserted", 0) + db_inserted
+            counters["db_line_inserted"] = counters.get("db_line_inserted", 0) + line_inserted
+
     # --- Promotion atomique des deux fichiers de tranche ---
     if order_total > 0:
         os.replace(partial_path, final_path)
@@ -203,11 +211,17 @@ def _line_chunk_path(shop: dict, run_key: str, chunk_index: int) -> str:
     return chunked_sync.chunk_file_name(OUTPUT_DIR, f"{shop['shop_reference']}__lines", run_key, chunk_index)
 
 
-def _sync_or_backfill(shop: dict, date_start: datetime, date_end: datetime, label: str, advance_state: bool = True) -> int:
+def _sync_or_backfill(shop: dict, date_start: datetime, date_end: datetime, label: str, advance_state: bool = True) -> dict:
+    """Retourne un dict récap pour CE magasin (demande du 2026-11-30, même principe que
+    run_delivery.py::_sync_or_backfill) — counters est un dict local à CET appel, jamais partagé
+    entre magasins traités en parallèle."""
     line_run_key = _line_run_key(shop["shop_reference"], label, date_start, date_end)
     chunks = chunked_sync.build_chunks(date_start, date_end, CHUNK_DAYS)
+    counters = {}
 
-    fetch_fn = functools.partial(_fetch_and_write, label=label, period_start=date_start, period_end=date_end)
+    fetch_fn = functools.partial(
+        _fetch_and_write, label=label, period_start=date_start, period_end=date_end, counters=counters
+    )
 
     total = chunked_sync.sync_or_backfill(
         shop, date_start, date_end, label, OUTPUT_DIR, fetch_fn, _supplier_order_file_name,
@@ -216,12 +230,19 @@ def _sync_or_backfill(shop: dict, date_start: datetime, date_end: datetime, labe
 
     line_chunk_paths = [_line_chunk_path(shop, line_run_key, i) for i in range(len(chunks))]
     line_final_path = _supplier_order_line_file_name(shop, date_end)
-    chunked_sync.merge_chunk_files(line_chunk_paths, line_final_path)
+    line_total = chunked_sync.merge_chunk_files(line_chunk_paths, line_final_path)
 
-    return total
+    return {
+        "total": total,
+        "line_total": line_total,
+        "period_start": date_start,
+        "period_end": date_end,
+        "db_order_inserted": counters.get("db_order_inserted"),
+        "db_line_inserted": counters.get("db_line_inserted"),
+    }
 
 
-def sync_shop(shop: dict, forced_date: date = None, forced_range: tuple = None) -> int:
+def sync_shop(shop: dict, forced_date: date = None, forced_range: tuple = None) -> dict:
     """Même logique que run.py/run_stock.py/run_delivery.py::sync_shop — voir ces fichiers pour
     le détail des règles de reprise (overlap, premier lancement = hier complet + aujourd'hui,
     --date/--from/--to n'avancent jamais last_synced_until)."""
@@ -251,7 +272,7 @@ def sync_shop(shop: dict, forced_date: date = None, forced_range: tuple = None) 
     return _sync_or_backfill(shop, date_start, date_end, "synchro", advance_state=True)
 
 
-def backfill_shop(shop: dict, days: int) -> int:
+def backfill_shop(shop: dict, days: int) -> dict:
     now = datetime.now(timezone.utc)
     date_start = now - timedelta(days=days)
     print(f"[{shop['shop_reference']}] backfill commandes fournisseur {days}j : {date_start.isoformat()} -> {now.isoformat()}")
@@ -267,12 +288,22 @@ def _process_shop(shop: dict, logger: RunLogger, mode: str, forced_date: date = 
         print(f"[{shop_reference}] déjà en cours de traitement par une autre exécution — ignoré")
         return
 
+    shop_started_at = datetime.now(timezone.utc)
     try:
         if mode == "sync":
-            total = sync_shop(ensure_shop_id(shop), forced_date=forced_date, forced_range=forced_range)
+            result = sync_shop(ensure_shop_id(shop), forced_date=forced_date, forced_range=forced_range)
         else:
-            total = backfill_shop(ensure_shop_id(shop), days)
-        logger.record_shop_ok(shop_reference, total)
+            result = backfill_shop(ensure_shop_id(shop), days)
+        shop_ended_at = datetime.now(timezone.utc)
+        detail = f"{result['line_total']} ligne(s) d'article"
+        if result["db_line_inserted"] is not None:
+            detail += f", {result['db_line_inserted']} insérée(s)/mise(s) à jour en base"
+        logger.record_shop_ok(
+            shop_reference, result["total"],
+            period_start=result["period_start"], period_end=result["period_end"],
+            shop_started_at=shop_started_at, shop_ended_at=shop_ended_at,
+            db_inserted=result["db_order_inserted"], detail=detail,
+        )
     except Exception as err:
         msg = f"ÉCHEC définitif après {MAX_SHOP_ATTEMPTS} tentative(s) : {err}"
         print(f"[{shop_reference}] {msg}", file=sys.stderr)

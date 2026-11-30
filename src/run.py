@@ -23,6 +23,7 @@ Récupère les ventes RPOS et écrit un fichier CSV par magasin dans OUTPUT_DIR 
 ./data/output), au format déjà attendu par REASSORT_AUTO (salesFileService.js) pour un import
 direct, sans aucune modification du projet REASSORT_AUTO lui-même.
 """
+import functools
 import os
 import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -101,7 +102,8 @@ def output_file_name(shop: dict, date_end: datetime) -> str:
     return os.path.join(OUTPUT_DIR, f"{shop['shop_reference']}_statvente-lignes_articles_{stamp}.csv")
 
 
-def _fetch_and_write(shop: dict, date_start: datetime, date_end: datetime, final_path: str, chunk_index: int = None) -> dict:
+def _fetch_and_write(shop: dict, date_start: datetime, date_end: datetime, final_path: str,
+                      chunk_index: int = None, counters: dict = None) -> dict:
     """Récupère les ventes et les écrit, sans jamais laisser de fichier PARTIEL au nom final —
     écrit dans un .part puis renomme seulement en cas de succès complet (rename atomique sur un
     même système de fichiers). Un échec en cours de pagination laisse juste un .part orphelin,
@@ -206,6 +208,12 @@ def _fetch_and_write(shop: dict, date_start: datetime, date_end: datetime, final
         prefix_log = f"[{shop['shop_reference']}] tranche {chunk_index}" if chunk_index is not None else f"[{shop['shop_reference']}]"
         print(f"{prefix_log} {db_inserted} ligne(s) insérée(s) en base ({db_skipped} doublon(s) ignoré(s))")
 
+        # Accumulé au niveau du magasin (plusieurs tranches possibles) — lu ensuite par
+        # _process_shop pour le récap final (demande du 2026-11-30 : nombre inséré en base par
+        # magasin, en plus du nombre récupéré depuis RPOS).
+        if counters is not None:
+            counters["db_inserted"] = counters.get("db_inserted", 0) + db_inserted
+
     if total > 0:
         os.replace(partial_path, final_path)  # rename atomique : le fichier final n'apparaît qu'ici
     elif os.path.exists(partial_path):
@@ -214,14 +222,25 @@ def _fetch_and_write(shop: dict, date_start: datetime, date_end: datetime, final
     return result
 
 
-def _sync_or_backfill(shop: dict, date_start: datetime, date_end: datetime, label: str, advance_state: bool = True) -> int:
-    return chunked_sync.sync_or_backfill(
-        shop, date_start, date_end, label, OUTPUT_DIR, _fetch_and_write, output_file_name,
+def _sync_or_backfill(shop: dict, date_start: datetime, date_end: datetime, label: str, advance_state: bool = True) -> dict:
+    """Retourne un dict récap pour CE magasin (demande du 2026-11-30 : récap final par magasin
+    avec période interrogée, nombre récupéré, nombre inséré/mis à jour en base) — counters est un
+    dict local à CET appel, jamais partagé entre magasins traités en parallèle."""
+    counters = {}
+    fetch_fn = functools.partial(_fetch_and_write, counters=counters)
+    total = chunked_sync.sync_or_backfill(
+        shop, date_start, date_end, label, OUTPUT_DIR, fetch_fn, output_file_name,
         CHUNK_DAYS, advance_state=advance_state,
     )
+    return {
+        "total": total,
+        "period_start": date_start,
+        "period_end": date_end,
+        "db_inserted": counters.get("db_inserted"),
+    }
 
 
-def sync_shop(shop: dict, forced_date: date = None, forced_range: tuple = None) -> int:
+def sync_shop(shop: dict, forced_date: date = None, forced_range: tuple = None) -> dict:
     """forced_date (depuis --date) ou forced_range (depuis --from/--to) : ignore
     last_synced_until et récupère UNIQUEMENT cette période précise, sans toucher à l'état de
     synchro normal (set_last_synced_until n'est jamais appelé dans ce cas — cf.
@@ -267,7 +286,7 @@ def sync_shop(shop: dict, forced_date: date = None, forced_range: tuple = None) 
     return _sync_or_backfill(shop, date_start, date_end, "synchro", advance_state=True)
 
 
-def backfill_shop(shop: dict, days: int) -> int:
+def backfill_shop(shop: dict, days: int) -> dict:
     now = datetime.now(timezone.utc)
     date_start = now - timedelta(days=days)
     print(f"[{shop['shop_reference']}] backfill {days}j : {date_start.isoformat()} -> {now.isoformat()}")
@@ -286,12 +305,19 @@ def _process_shop(shop: dict, logger: RunLogger, mode: str, forced_date: date = 
         print(f"[{shop_reference}] déjà en cours de traitement par une autre exécution — ignoré")
         return
 
+    shop_started_at = datetime.now(timezone.utc)
     try:
         if mode == "sync":
-            total = sync_shop(ensure_shop_id(shop), forced_date=forced_date, forced_range=forced_range)
+            result = sync_shop(ensure_shop_id(shop), forced_date=forced_date, forced_range=forced_range)
         else:
-            total = backfill_shop(ensure_shop_id(shop), days)
-        logger.record_shop_ok(shop_reference, total)
+            result = backfill_shop(ensure_shop_id(shop), days)
+        shop_ended_at = datetime.now(timezone.utc)
+        logger.record_shop_ok(
+            shop_reference, result["total"],
+            period_start=result["period_start"], period_end=result["period_end"],
+            shop_started_at=shop_started_at, shop_ended_at=shop_ended_at,
+            db_inserted=result["db_inserted"],
+        )
     except Exception as err:
         msg = f"ÉCHEC définitif après {MAX_SHOP_ATTEMPTS} tentative(s) : {err}"
         print(f"[{shop_reference}] {msg}", file=sys.stderr)
