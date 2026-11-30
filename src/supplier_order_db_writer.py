@@ -28,6 +28,8 @@ from decimal import Decimal, InvalidOperation
 
 from dotenv import load_dotenv
 
+from db_retry import retry_on_deadlock
+
 load_dotenv(os.path.join(os.path.dirname(__file__), "..", ".env"))
 
 _supplier_order_table_ensured = False
@@ -431,11 +433,16 @@ def _split_valid_supplier_order_line_rows(rows: list) -> tuple:
     return valid, skipped
 
 
+@retry_on_deadlock()
 def insert_supplier_order_rows(shop_reference: str, rows: list) -> int:
     """Upsert des en-têtes de commande fournisseur (dicts bruts RPOS /api/supplier_order/) pour
     un magasin donné, dans une seule transaction : une ligne déjà en base (même [InstanceId])
     est mise à jour avec les valeurs actuelles de RPOS au lieu d'être ignorée. Retourne le
-    nombre de lignes traitées (insérées ou mises à jour), hors lignes sans id."""
+    nombre de lignes traitées (insérées ou mises à jour), hors lignes sans id.
+
+    @retry_on_deadlock : le MERGE WITH (HOLDLOCK) ci-dessous peut être choisi comme "victime"
+    d'un deadlock quand plusieurs magasins écrivent en parallèle (ThreadPoolExecutor) sur cette
+    même table — cf. db_retry.py pour le détail, rencontré en production le 2026-11-30."""
     valid_rows, _skipped_invalid = _split_valid_supplier_order_rows(rows)
     if not valid_rows:
         return 0
@@ -496,6 +503,7 @@ def insert_supplier_order_rows(shop_reference: str, rows: list) -> int:
         conn.close()
 
 
+@retry_on_deadlock()
 def insert_supplier_order_line_rows(shop_reference: str, rows: list) -> int:
     """Upsert des lignes d'article commandées (dicts bruts RPOS /api/supplier_order_line/) pour
     un magasin donné, dans une seule transaction : une ligne déjà en base (même [InstanceId])
@@ -505,7 +513,9 @@ def insert_supplier_order_line_rows(shop_reference: str, rows: list) -> int:
 
     shop_reference n'est pas une colonne de cette table (pas de magasin direct sur une ligne
     d'article commandée — seulement sur sa commande parente), gardé en paramètre uniquement pour
-    cohérence d'appel avec les autres insert_rows ; pas utilisé ici."""
+    cohérence d'appel avec les autres insert_rows ; pas utilisé ici.
+
+    @retry_on_deadlock : même raison que insert_supplier_order_rows ci-dessus."""
     valid_rows, _skipped_invalid = _split_valid_supplier_order_line_rows(rows)
     if not valid_rows:
         return 0

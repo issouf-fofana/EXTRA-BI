@@ -24,6 +24,7 @@ from decimal import Decimal, InvalidOperation
 
 from dotenv import load_dotenv
 
+from db_retry import retry_on_deadlock
 from delivery_csv_writer import _bl_number_from_delivery_name
 
 load_dotenv(os.path.join(os.path.dirname(__file__), "..", ".env"))
@@ -406,13 +407,18 @@ def _split_valid_delivery_line_rows(rows: list) -> tuple:
     return valid, skipped
 
 
+@retry_on_deadlock()
 def insert_delivery_rows(shop_reference: str, rows: list) -> int:
     """Upsert des en-têtes de réception (dicts bruts RPOS /api/delivery/) pour un magasin donné,
     dans une seule transaction : une ligne déjà en base (même [id réception]) est mise à jour
     avec les valeurs actuelles de RPOS (statut, validation, quantités, etc.) au lieu d'être
     ignorée — une réception reçue en plusieurs passes (status 1 puis 2) reflète bien son dernier
     état. Retourne le nombre de lignes traitées (insérées ou mises à jour), hors lignes sans
-    id."""
+    id.
+
+    @retry_on_deadlock : le MERGE WITH (HOLDLOCK) ci-dessous peut être choisi comme "victime"
+    d'un deadlock quand plusieurs magasins écrivent en parallèle (ThreadPoolExecutor) sur cette
+    même table — cf. db_retry.py pour le détail, rencontré en production le 2026-11-30."""
     valid_rows, _skipped_invalid = _split_valid_delivery_rows(rows)
     if not valid_rows:
         return 0
@@ -508,11 +514,14 @@ def _lookup_suppliers_by_delivery_id(conn, delivery_ids: list) -> dict:
     return {row[0]: (row[1], row[2]) for row in cursor.fetchall()}
 
 
+@retry_on_deadlock()
 def insert_delivery_line_rows(shop_reference: str, rows: list) -> int:
     """Upsert des lignes d'article reçues (dicts bruts RPOS /api/delivery_line/) pour un magasin
     donné, dans une seule transaction : une ligne déjà en base (même [InstanceId]) est mise à
     jour avec les valeurs actuelles de RPOS au lieu d'être ignorée. Retourne le nombre de lignes
-    traitées (insérées ou mises à jour), hors lignes sans id/ean/delivery parent."""
+    traitées (insérées ou mises à jour), hors lignes sans id/ean/delivery parent.
+
+    @retry_on_deadlock : même raison que insert_delivery_rows ci-dessus."""
     valid_rows, _skipped_invalid = _split_valid_delivery_line_rows(rows)
     if not valid_rows:
         return 0
