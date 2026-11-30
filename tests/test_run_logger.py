@@ -73,6 +73,33 @@ class TestRunLogger(unittest.TestCase):
         self.assertIn(logger.file_path, body)
         self.assertIn("Statut : ÉCHEC", body)
 
+    def test_summary_includes_per_shop_period_and_db_detail(self):
+        # Demande explicite du 2026-11-30 : récap final avec, pour chaque magasin, la période
+        # RPOS interrogée, le nombre récupéré, le nombre inséré/mis à jour en base, et les heures
+        # de début/fin réelles du traitement de ce magasin.
+        from datetime import datetime, timezone
+        start = datetime(2026, 11, 29, 0, 0, 0, tzinfo=timezone.utc)
+        end = datetime(2026, 11, 30, 8, 28, 0, tzinfo=timezone.utc)
+        shop_started = datetime(2026, 11, 30, 8, 30, 0, tzinfo=timezone.utc)
+        shop_ended = datetime(2026, 11, 30, 8, 31, 5, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(run_logger, "LOGS_DIR", tmp):
+                with run_logger.RunLogger("sync") as logger:
+                    logger.record_shop_ok(
+                        "035", 42, period_start=start, period_end=end,
+                        shop_started_at=shop_started, shop_ended_at=shop_ended,
+                        db_inserted=40, detail="2 ligne(s) d'article",
+                    )
+                body = logger.render_email_body()
+        self.assertIn("[035]", body)
+        self.assertIn("42 ligne(s) récupérée(s)", body)
+        self.assertIn("40 insérée(s)/mise(s) à jour en base", body)
+        self.assertIn(start.isoformat(), body)
+        self.assertIn(end.isoformat(), body)
+        self.assertIn(shop_started.isoformat(), body)
+        self.assertIn(shop_ended.isoformat(), body)
+        self.assertIn("2 ligne(s) d'article", body)
+
     def test_email_body_shows_ok_status_on_success(self):
         # Demande explicite du 2026-11-17 : "le mail etre en cas de success et echec le but est
         # de voir si l'execution est passer ou pas" — le corps de l'email doit clairement dire

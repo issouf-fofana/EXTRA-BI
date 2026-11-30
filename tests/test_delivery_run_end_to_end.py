@@ -180,7 +180,7 @@ class TestDeliveryParallelProcessing(unittest.TestCase):
                             for future in as_completed(futures):
                                 future.result()
 
-                    self.assertEqual([ref for ref, _ in logger.ok_shops], ["035"])
+                    self.assertEqual([s["shop_reference"] for s in logger.ok_shops], ["035"])
                     self.assertEqual([ref for ref, _ in logger.failed_shops], ["999"])
         finally:
             server.shutdown()

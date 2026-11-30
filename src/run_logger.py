@@ -14,6 +14,8 @@ import sys
 import threading
 from datetime import datetime, timezone
 
+import job_logger
+
 LOGS_DIR = os.environ.get("LOGS_DIR", os.path.join(os.path.dirname(__file__), "..", "logs"))
 
 
@@ -25,6 +27,7 @@ class RunLogger:
 
     def __init__(self, mode: str):
         os.makedirs(LOGS_DIR, exist_ok=True)
+        self.mode = mode
         self.started_at = datetime.now(timezone.utc)
         stamp = self.started_at.strftime("%Y-%m-%dT%H-%M-%S")
         self.file_path = os.path.join(LOGS_DIR, f"{mode}_{stamp}.log")
@@ -50,6 +53,13 @@ class RunLogger:
         # ailleurs, donc ce flux ne reçoit normalement que des lignes \n complètes).
         self._file.write(data)
         self._file.flush()
+        # Miroir best-effort vers dbo.JobExecutionLogs (cf. job_logger.py) — consultable depuis
+        # SSMS quand le job est lancé via SQL Server Agent (pas de console visible dans ce cas).
+        # Ignore les lignes vides/juste un \n (bruit, pas d'info utile en base).
+        stripped = data.strip()
+        if stripped:
+            level = "ERROR" if "ÉCHEC" in stripped or "⚠" in stripped else "INFO"
+            job_logger.log_message(self.mode, level, stripped)
 
     def flush(self) -> None:
         self._real_stdout.flush()
@@ -70,9 +80,28 @@ class RunLogger:
         self._file.close()
         return False  # ne jamais avaler une exception
 
-    def record_shop_ok(self, shop_reference: str, total_lines: int) -> None:
+    def record_shop_ok(self, shop_reference: str, total_lines: int, *, period_start=None,
+                        period_end=None, shop_started_at=None, shop_ended_at=None,
+                        db_inserted: int = None, detail: str = None) -> None:
+        """total_lines/db_inserted : nombre de lignes récupérées depuis RPOS / insérées-mises à
+        jour en base pour ce magasin (cf. demande du 2026-11-30 : récap par magasin avec période
+        de récupération, nombre récupéré, nombre inséré en base, heures de début/fin).
+        period_start/period_end : fenêtre RPOS interrogée (date_start/date_end de sync_shop).
+        shop_started_at/shop_ended_at : heures réelles de traitement de CE magasin (pas de
+        l'exécution entière — plusieurs magasins tournent en parallèle via ThreadPoolExecutor).
+        detail : texte libre pour les flux à plusieurs entités (ex: run_delivery.py, qui a un
+        total réceptions ET un total lignes d'article, affichés séparément dans le récap)."""
         with self._lock:
-            self.ok_shops.append((shop_reference, total_lines))
+            self.ok_shops.append({
+                "shop_reference": shop_reference,
+                "total_lines": total_lines,
+                "period_start": period_start,
+                "period_end": period_end,
+                "shop_started_at": shop_started_at,
+                "shop_ended_at": shop_ended_at,
+                "db_inserted": db_inserted,
+                "detail": detail,
+            })
 
     def record_shop_failed(self, shop_reference: str, error_message: str) -> None:
         with self._lock:
@@ -81,11 +110,38 @@ class RunLogger:
     def has_errors(self) -> bool:
         return len(self.failed_shops) > 0
 
+    @staticmethod
+    def _format_dt(value) -> str:
+        return value.isoformat() if value is not None else "?"
+
+    def _render_shop_detail(self, shop: dict) -> str:
+        """Une ligne détaillée par magasin : période RPOS interrogée, nombre récupéré/inséré en
+        base, heures de début/fin réelles du traitement de ce magasin."""
+        parts = [f"  - [{shop['shop_reference']}]"]
+        parts.append(f"{shop['total_lines']} ligne(s) récupérée(s)")
+        if shop["db_inserted"] is not None:
+            parts.append(f"{shop['db_inserted']} insérée(s)/mise(s) à jour en base")
+        if shop["period_start"] is not None or shop["period_end"] is not None:
+            parts.append(
+                f"période {self._format_dt(shop['period_start'])} -> {self._format_dt(shop['period_end'])}"
+            )
+        if shop["shop_started_at"] is not None or shop["shop_ended_at"] is not None:
+            parts.append(
+                f"traité {self._format_dt(shop['shop_started_at'])} -> {self._format_dt(shop['shop_ended_at'])}"
+            )
+        line = ", ".join(parts[1:])
+        result = f"{parts[0]} {line}"
+        if shop["detail"]:
+            result += f" ({shop['detail']})"
+        return result + "\n"
+
     def _render_summary(self, ended_at: datetime, duration: float) -> str:
         lines = ["\n=== Résumé ===\n"]
         lines.append(f"Terminé : {ended_at.isoformat()} (durée : {duration:.1f}s)\n")
-        total_lines = sum(n for _, n in self.ok_shops)
+        total_lines = sum(s["total_lines"] for s in self.ok_shops)
         lines.append(f"Magasins OK : {len(self.ok_shops)} ({total_lines} ligne(s) au total)\n")
+        for shop in self.ok_shops:
+            lines.append(self._render_shop_detail(shop))
         if self.failed_shops:
             lines.append(f"Magasins EN ÉCHEC : {len(self.failed_shops)}\n")
             for ref, err in self.failed_shops:
@@ -98,11 +154,16 @@ class RunLogger:
         """Résumé compact pour le corps de l'email — envoyé à CHAQUE exécution (succès ou
         échec, demande explicite du 2026-11-17 : "le but est de voir si l'execution est passer
         ou pas"), pas seulement en cas d'erreur. Mêmes infos que _render_summary mais sans
-        dépendre de l'état interne du fichier déjà fermé."""
+        dépendre de l'état interne du fichier déjà fermé.
+
+        Détail par magasin (demande du 2026-11-30) : nombre récupéré/inséré en base, période
+        RPOS interrogée, heures de début/fin réelles du traitement."""
         status = "ÉCHEC" if self.has_errors() else "OK"
         lines = [f"Statut : {status}\n", f"Exécution : {self.started_at.isoformat()}\n\n"]
-        total_lines = sum(n for _, n in self.ok_shops)
+        total_lines = sum(s["total_lines"] for s in self.ok_shops)
         lines.append(f"Magasins OK : {len(self.ok_shops)} ({total_lines} ligne(s) au total)\n")
+        for shop in self.ok_shops:
+            lines.append(self._render_shop_detail(shop))
         lines.append(f"Magasins EN ÉCHEC : {len(self.failed_shops)}\n")
         if self.failed_shops:
             lines.append("\n")
