@@ -103,6 +103,32 @@ def resolve_shop_id(shop: dict) -> str:
     )
 
 
+def count_rpos_rows(shop: dict, path: str, date_param_prefix: str, date_start, date_end,
+                     extra_params: dict = None, timeout: float = TIMEOUT_S) -> int:
+    """Lit le "count" annoncé par RPOS sur une période, SANS télécharger les lignes elles-mêmes
+    (page_size=1 : une seule ligne de résultat suffit pour lire data["count"], déjà présent dès
+    la 1ère page sur tous les endpoints utilisés ici). Utilisé par reconcile.py (réconciliation
+    quotidienne RPOS vs base SQL) — appeler fetch_all_* pour un simple comptage retélécharge
+    inutilement toute la journée.
+
+    date_param_prefix : "date" pour /api/delivery/ et /api/supplier_order/ (filtre correct sur
+    date_0/date_1), "created_at" pour /api/delivery_line/ et /api/supplier_order_line/ (qui
+    ignorent silencieusement date_0/date_1, cf. fetch_delivery_line_page/
+    fetch_supplier_order_line_page pour le détail déjà établi)."""
+    fmt = lambda d: d.strftime("%Y-%m-%dT%H:%M:%S")
+    params = {
+        "shop": shop["shop_id"],
+        f"{date_param_prefix}_0": fmt(date_start),
+        f"{date_param_prefix}_1": fmt(date_end),
+        "page": 1,
+        "page_size": 1,
+    }
+    if extra_params:
+        params.update(extra_params)
+    data = _rpos_get(shop, path, params, timeout=timeout)
+    return data.get("count") or 0
+
+
 def fetch_product_lines_page(shop: dict, date_start, date_end, page: int) -> dict:
     """Récupère une seule page de lignes de vente pour un magasin/période donnés.
 

@@ -156,6 +156,21 @@ Aucune configuration supplémentaire n'est nécessaire côté logique : la repri
 à chaque passage, avec un recouvrement de 30 min pour ne jamais perdre une vente à la frontière
 entre deux passages — identique sur Linux et Windows.
 
+### Réconciliation quotidienne (`reconcile.py`, cf. section dédiée plus bas)
+
+À planifier une fois par jour, juste après minuit (ex: 00h15) :
+
+```cron
+15 0 * * * cd /chemin/vers/rpos-sales-extractor && .venv/bin/python src/reconcile.py >> logs/reconcile.log 2>&1
+```
+
+```powershell
+$action = New-ScheduledTaskAction -Execute "C:\chemin\vers\rpos-sales-extractor\.venv\Scripts\python.exe" `
+  -Argument "src\reconcile.py" -WorkingDirectory "C:\chemin\vers\rpos-sales-extractor"
+$trigger = New-ScheduledTaskTrigger -Daily -At "00:15"
+Register-ScheduledTask -TaskName "rpos-reconcile-daily" -Action $action -Trigger $trigger
+```
+
 ## Logs et email de suivi
 
 Chaque exécution écrit automatiquement un fichier de log horodaté dans `logs/` (ex:
@@ -277,6 +292,32 @@ python src/run_supplier_order.py sync --from 01-11-2026 --to 05-11-2026
 python src/run_supplier_order.py backfill 90
 python src/run_supplier_order.py sync --shops 035,110
 ```
+
+## Réconciliation quotidienne RPOS vs base SQL (`reconcile.py`)
+
+`src/reconcile.py` compare, pour chaque magasin et chaque flux (ventes, stock, réceptions,
+commandes fournisseur), le nombre de lignes de la journée annoncé par RPOS et le nombre
+réellement présent en base SQL — et relance automatiquement une extraction ciblée
+(`sync --date <jour> --shops <magasin>`) sur tout magasin/flux en écart. Filet de sécurité a
+posteriori : jamais une source de vérité sur la progression normale de la synchro incrémentale
+(ne touche jamais `last_synced_until`), juste un contrôle qui corrige silencieusement les écarts
+restants (échec réseau transitoire non rattrapé, etc.) sans intervention manuelle.
+
+**À lancer juste après minuit** (ex: 00h15, cron/Planificateur de tâches quotidien) : sans
+`--date`, vérifie **HIER** — la journée calendaire qui vient de se terminer, jamais aujourd'hui
+qui vient à peine de commencer :
+
+```bash
+python src/reconcile.py                                   # vérifie hier, les 4 flux, tous les magasins
+python src/reconcile.py --date 16-11-2026                  # force une journée précise (rejouer un contrôle)
+python src/reconcile.py --shops 035,110                    # limite à ces magasins
+python src/reconcile.py --flows sales,stock                # limite à ces flux (défaut : les 4)
+```
+
+Le comptage RPOS est un appel léger (`page_size=1`, juste pour lire le `count` annoncé — pas de
+téléchargement complet de la journée), sauf pour `/api/stock_move/` qui n'a pas de `count`
+documenté comme fiable (pagine réellement, même garantie que `fetch_all_stock_moves`). Même
+email récap que les autres flux (`mailer.py`), sujet `[rpos-reconcile]`.
 
 ## Écriture directe en base SQL Server (en plus du CSV)
 
