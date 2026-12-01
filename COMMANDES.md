@@ -2,11 +2,23 @@
 
 Référence rapide — tous les arguments disponibles pour `python src/run.py` (lignes de vente).
 
-**`python src/run_stock.py` (mouvements de stock) a exactement les mêmes modes et arguments** —
-tout ce qui suit s'applique identiquement, en remplaçant `run.py` par `run_stock.py`. Seules
-différences : fichier d'état de synchro séparé (`data/sync_state_stock.json`), nom de fichier de
-sortie (`{magasin}_mouvements-stock_{horodatage}.csv`), et préfixe d'email
-(`[rpos-stock-extractor]`). Voir le README pour le détail.
+**`run_stock.py`, `run_delivery.py` et `run_supplier_order.py` ont exactement les mêmes modes et
+arguments** — tout ce qui suit s'applique identiquement, en remplaçant `run.py` par le script
+voulu. Seules différences par flux (voir le README pour le détail complet) :
+
+| Script | Donnée | État de synchro séparé | Préfixe email |
+|---|---|---|---|
+| `run.py` | Ventes | `data/sync_state.json` | `[rpos-sales-extractor]` |
+| `run_stock.py` | Mouvements de stock | `data/sync_state_stock.json` | `[rpos-stock-extractor]` |
+| `run_delivery.py` | Réceptions de commande fournisseur | `data/sync_state_delivery.json` | `[rpos-delivery-extractor]` |
+| `run_supplier_order.py` | Commandes fournisseur | `data/sync_state_supplier_order.json` | `[rpos-supplier-order-extractor]` |
+
+`run_delivery.py` et `run_supplier_order.py` récupèrent chacun DEUX entités liées (en-tête +
+lignes d'article), donc produisent deux CSV et insèrent dans deux tables SQL par exécution — le
+reste (modes, arguments, logs, reprise) est identique aux deux flux à une seule entité.
+
+Voir aussi `python src/reconcile.py` (réconciliation quotidienne RPOS vs base SQL, section
+dédiée en bas de ce fichier) — mode de fonctionnement différent des 4 scripts ci-dessus.
 
 ## Les 2 modes
 
@@ -146,6 +158,28 @@ python src/run.py backfill 30 --shops 035
 Ces variables se changent dans `.env`, jamais en argument de commande — et peuvent être
 modifiées à tout moment sans toucher au code, elles sont relues à chaque lancement.
 
+### Variables SQL Server (écriture en base, en plus du CSV)
+
+| Variable | Rôle | Défaut si absente |
+|---|---|---|
+| `DB_ENABLED` | Active l'écriture en base (`true`/`false`) | `false` = CSV uniquement |
+| `DB_SERVER` | Serveur SQL Server | — |
+| `DB_NAME` | Base de données | — |
+| `DB_USER` | Identifiant SQL | — |
+| `DB_PASSWORD` | Mot de passe SQL | — |
+| `DB_DRIVER` | Pilote ODBC | `ODBC Driver 17 for SQL Server` |
+| `DB_TABLE` | Table des ventes (`run.py`) | `ventes_asten_2026` |
+| `DB_STOCK_TABLE` | Table des mouvements de stock (`run_stock.py`) | `mouvements_stock_asten_2026` |
+| `DB_DELIVERY_TABLE` / `DB_DELIVERY_LINE_TABLE` | Tables réceptions (`run_delivery.py`) | `delivery_asten_2026` / `delivery_line_asten_2026` |
+| `DB_SUPPLIER_ORDER_TABLE` / `DB_SUPPLIER_ORDER_LINE_TABLE` | Tables commandes fournisseur (`run_supplier_order.py`) | `supplier_order_asten_2026` / `supplier_order_line_asten_2026` |
+| `DB_JOB_LOGS_TABLE` | Table miroir des logs d'exécution (tous les scripts), consultable depuis SSMS | `JobExecutionLogs` |
+
+`delivery_asten_2026`/`delivery_line_asten_2026`/`supplier_order_asten_2026`/
+`supplier_order_line_asten_2026` fonctionnent en **upsert** (MERGE) : une ligne déjà en base
+(même clé) est mise à jour avec les valeurs actuelles de RPOS, jamais ignorée — une réception ou
+commande qui change de statut entre deux extractions reflète bien son dernier état. `DB_TABLE`
+et `DB_STOCK_TABLE` restent en anti-doublon simple (INSERT ... WHERE NOT EXISTS).
+
 ## Erreurs explicites
 
 - Code magasin inconnu dans `--shops` → erreur immédiate qui liste tous les codes valides.
@@ -154,3 +188,22 @@ modifiées à tout moment sans toucher au code, elles sont relues à chaque lanc
 - `--from` postérieur ou égal à `--to` → erreur immédiate.
 - `--date` ET `--from`/`--to` en même temps → erreur immédiate (exclusifs).
 - `RPOS_USER`/`RPOS_PASSWORD` manquants dans `.env` → erreur immédiate.
+
+## Réconciliation quotidienne (`reconcile.py`)
+
+À planifier **une seule fois par jour, juste après minuit** (ex: 00h15, cron/Planificateur de
+tâches/SSIS) — pas sur le même intervalle que les `sync` normaux (toutes les 30min-1h).
+
+```bash
+python src/reconcile.py                      # vérifie HIER, les 4 flux, tous les magasins
+python src/reconcile.py --date 16-11-2026      # force une journée précise
+python src/reconcile.py --shops 035,110        # limite à ces magasins
+python src/reconcile.py --flows sales,stock    # limite à ces flux (défaut : les 4 : sales,stock,delivery,supplier_order)
+```
+
+Pour chaque magasin/flux, compare le nombre de lignes de la journée entre RPOS et la base SQL
+(`DB_*` ci-dessus doit être configuré pour le(s) flux à contrôler, sinon ignoré silencieusement).
+Tout écart déclenche automatiquement `run_<flux>.py sync --date <jour> --shops <magasin>` pour
+CE magasin précis — sûr à rejouer, ne touche jamais `last_synced_until` (filet de sécurité a
+posteriori, jamais une source de vérité sur la synchro incrémentale normale).
+

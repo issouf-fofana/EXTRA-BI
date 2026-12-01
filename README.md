@@ -197,6 +197,40 @@ Le sujet de l'email dit clairement "OK" ou "ÉCHEC", avec le détail de chaque e
 et le chemin du fichier de log complet. Laisser `ALERT_EMAIL_TO` ou `SMTP_HOST` vide désactive
 tout envoi (comportement par défaut).
 
+### Logs miroités en base SQL (`JobExecutionLogs`)
+
+Quand `DB_ENABLED=true`, chaque ligne déjà écrite dans le fichier `logs/` est aussi insérée dans
+une table SQL Server (`dbo.JobExecutionLogs` par défaut, nom personnalisable via
+`DB_JOB_LOGS_TABLE`) — créée automatiquement au premier lancement. Utile quand le job est lancé
+via SQL Server Agent/SSIS, sans console ni accès direct au fichier de log : consultable depuis
+SSMS avec un simple `SELECT` :
+
+```sql
+SELECT TOP 100 * FROM dbo.JobExecutionLogs ORDER BY Id DESC;
+SELECT TOP 100 * FROM dbo.JobExecutionLogs WHERE JobName = 'delivery_sync' ORDER BY Id DESC;
+```
+
+Best-effort : si l'écriture en base échoue (DB_ENABLED désactivé, connexion impossible,
+permission manquante), le job continue normalement — un avertissement `⚠ Logs en base
+désactivés...` apparaît dans le fichier `logs/` pour diagnostiquer, avec la liste exacte des
+variables manquantes le cas échéant.
+
+Pour chaque magasin, le résumé final (fichier + email) détaille aussi la période RPOS
+interrogée, le nombre de lignes récupérées/insérées en base, et les heures de début/fin réelles
+du traitement de ce magasin — utile pour vérifier concrètement quelle fenêtre de synchro a été
+utilisée à un lancement donné.
+
+### Retry automatique sur deadlock SQL Server (delivery/supplier_order)
+
+`delivery_asten_2026`/`delivery_line_asten_2026`/`supplier_order_asten_2026`/
+`supplier_order_line_asten_2026` utilisent un `MERGE WITH (HOLDLOCK)` (upsert, cf. section
+dédiée plus bas) — avec plusieurs magasins traités en parallèle (`ThreadPoolExecutor`), SQL
+Server peut occasionnellement choisir une de ces transactions comme "victime" d'un deadlock
+(erreur `40001`/1205) quand deux threads se bloquent mutuellement sur la même table. C'est un
+comportement normal sous forte concurrence : la transaction annulée est automatiquement
+retentée jusqu'à 3 fois (avec un court délai croissant) avant d'être considérée comme un
+véritable échec.
+
 ## Mouvements de stock (`run_stock.py`)
 
 En plus des lignes de vente, `src/run_stock.py` synchronise les mouvements de stock RPOS
