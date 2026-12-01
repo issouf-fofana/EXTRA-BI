@@ -42,11 +42,14 @@ jour, `--from`/`--to` pour une période de plusieurs jours (ou une plage à l'he
 
 ## Logs et email de suivi
 
-- **Chaque exécution** (`sync` ou `backfill`) écrit un fichier de log horodaté dans `logs/`
-  (ex: `logs/sync_2026-11-17T11-18-44.log`), en plus de la sortie console normale — jamais à sa
-  place. Ce fichier contient tout ce qui s'affiche (avec un horodatage de démarrage) et se
-  termine par un résumé : nombre de magasins OK, total de lignes, liste des magasins en échec
-  avec leur message d'erreur, durée totale.
+- **Chaque exécution** écrit ses logs dans `logs/log_<AAAA_MM_JJ>/<mode>_<horodatage>/`, en plus
+  de la sortie console normale — jamais à sa place :
+  - **Un fichier par magasin** (`<magasin>_log_<mode>_<AAAA_MM_JJ>.txt`) — uniquement les lignes
+    concernant ce magasin précis, jamais mélangées avec les autres (plusieurs magasins tournent
+    en parallèle via `ThreadPoolExecutor`, un fichier partagé entrelacerait leurs lignes).
+  - **Un fichier récap** (`recap_<mode>_<AAAA_MM_JJ>.txt`) — tout le reste (configuration, email,
+    erreurs globales) et le résumé final : nombre de magasins OK, total de lignes, liste des
+    magasins en échec avec leur message d'erreur, durée totale.
 - **Email envoyé à CHAQUE exécution** (via SMTP — `smtplib`, fonctionne identique sur Linux et
   Windows) — configurable avec `ALERT_EMAIL_TO` + `SMTP_HOST`/`SMTP_PORT`/`SMTP_USER`/
   `SMTP_PASSWORD`/`SMTP_USE_TLS` dans `.env` :

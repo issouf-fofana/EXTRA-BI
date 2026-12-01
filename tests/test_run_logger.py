@@ -26,6 +26,47 @@ class TestRunLogger(unittest.TestCase):
                 self.assertIn("=== Démarrage", content)
                 self.assertIn("=== Résumé ===", content)
 
+    def test_shop_prefixed_lines_go_to_their_own_file_not_recap(self):
+        # Demande explicite du 2026-12-01 : "les log il doit fait une ligne par magasin sinon
+        # actu tout es melangé... on ne suit pas bien les log" — une ligne préfixée [XXX] (même
+        # format que TOUS les print() existants dans run_*.py/chunked_sync.py) va UNIQUEMENT
+        # dans le fichier de ce magasin, jamais dans le récap global.
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(run_logger, "LOGS_DIR", tmp):
+                with run_logger.RunLogger("delivery_sync") as logger:
+                    print("[035] synchro réceptions 2026-11-29 -> 2026-11-30")
+                    print("[110] synchro réceptions 2026-11-29 -> 2026-11-30")
+                    print("Base SQL Server configurée : ...")
+
+            shop_035_path = os.path.join(logger.run_dir, "035_log_delivery_sync_" + logger._day_stamp + ".txt")
+            shop_110_path = os.path.join(logger.run_dir, "110_log_delivery_sync_" + logger._day_stamp + ".txt")
+            self.assertTrue(os.path.exists(shop_035_path))
+            self.assertTrue(os.path.exists(shop_110_path))
+
+            with open(shop_035_path, encoding="utf-8") as f:
+                shop_035_content = f.read()
+            self.assertIn("[035] synchro réceptions", shop_035_content)
+            self.assertNotIn("[110]", shop_035_content)
+            self.assertNotIn("Base SQL Server configurée", shop_035_content)
+
+            with open(logger.file_path, encoding="utf-8") as f:
+                recap_content = f.read()
+            self.assertIn("Base SQL Server configurée", recap_content)
+            self.assertNotIn("[035] synchro réceptions", recap_content)
+            self.assertNotIn("[110] synchro réceptions", recap_content)
+
+    def test_logs_organized_by_day_then_by_run(self):
+        # logs/log_<AAAA_MM_JJ>/<mode>_<horodatage>/ — jamais deux exécutions ne s'écrasent, et
+        # tout ce qui concerne une journée reste groupé.
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(run_logger, "LOGS_DIR", tmp):
+                with run_logger.RunLogger("stock_sync") as logger:
+                    print("[035] test")
+            day_dir = os.path.dirname(logger.run_dir)
+            self.assertTrue(os.path.basename(day_dir).startswith("log_"))
+            self.assertTrue(os.path.basename(logger.run_dir).startswith("stock_sync_"))
+            self.assertEqual(os.path.dirname(day_dir), tmp)
+
     def test_print_still_goes_to_real_stdout(self):
         # Le logger ne doit JAMAIS remplacer la sortie console — seulement la dupliquer.
         import io

@@ -173,10 +173,24 @@ Register-ScheduledTask -TaskName "rpos-reconcile-daily" -Action $action -Trigger
 
 ## Logs et email de suivi
 
-Chaque exécution écrit automatiquement un fichier de log horodaté dans `logs/` (ex:
-`logs/sync_2026-11-17T11-18-44.log`), avec le détail complet et un résumé final (magasins OK,
-total de lignes, magasins en échec, durée). Ceci s'ajoute à la sortie console/cron existante,
-sans la remplacer.
+Chaque exécution écrit automatiquement ses logs dans
+`logs/log_<AAAA_MM_JJ>/<mode>_<horodatage>/` (un dossier par jour, un sous-dossier par
+exécution) — en plus de la sortie console/cron existante, jamais à sa place :
+
+```
+logs/
+  log_2026_11_30/
+    delivery_sync_2026-11-30T16-17-09/
+      035_log_delivery_sync_2026_11_30.txt   ← uniquement les lignes du magasin 035
+      110_log_delivery_sync_2026_11_30.txt   ← uniquement les lignes du magasin 110
+      recap_delivery_sync_2026_11_30.txt     ← résumé global (configuration, email, bilan final)
+```
+
+**Un fichier séparé par magasin** : plusieurs magasins sont traités en parallèle
+(`ThreadPoolExecutor`), donc un seul fichier partagé entrelacerait leurs lignes de progression —
+chaque `<magasin>_log_<mode>_<date>.txt` ne contient QUE ce qui concerne ce magasin précis,
+lisible d'une traite. Le fichier `recap_*` contient tout le reste (configuration, envoi email,
+bilan final par magasin — nombre de lignes OK, magasins en échec, durée totale).
 
 Pour recevoir un email à CHAQUE exécution, confirmant que la synchro a bien tourné — succès ou
 échec — renseignez un serveur SMTP dans `.env` (via `smtplib`, fonctionne identique sur Linux et

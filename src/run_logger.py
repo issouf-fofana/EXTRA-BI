@@ -2,14 +2,22 @@
 "je dois voir les log aussi... je peux envoyer les log par mail avec Postfix et montré que tout
 est ok ou il ya des erreur... je logger tout".
 
-Écrit un fichier de log HORODATÉ par exécution dans logs/ (en plus de la sortie console
-existante), et construit un résumé structuré (magasins OK, magasins en échec, total de lignes,
-durée) utilisé ensuite par mailer.py pour l'email d'alerte.
+Construit un résumé structuré (magasins OK, magasins en échec, total de lignes, durée) utilisé
+ensuite par mailer.py pour l'email d'alerte, et écrit les logs sur disque dans une arborescence
+dédiée (demande explicite du 2026-12-01 : "les log il doit fait une ligne par magasin sinon
+actu tout es melangé... on ne suit pas bien les log" — plusieurs magasins tournent en parallèle
+via ThreadPoolExecutor, donc un seul fichier partagé entrelace leurs lignes) :
 
-Un fichier par exécution (pas un seul fichier qui grossit à l'infini) : plus simple à
-inspecter/transférer, et aucun risque de corruption si deux exécutions se chevauchent jamais.
+  logs/log_<AAAA_MM_JJ>/<mode>_<horodatage>/
+      <shop_reference>_log_<mode>_<AAAA_MM_JJ>.txt   — UNIQUEMENT les lignes de ce magasin
+      recap_<mode>_<AAAA_MM_JJ>.txt                   — résumé global de toute l'exécution
+
+Un sous-dossier par EXÉCUTION (horodaté) à l'intérieur du dossier du JOUR — jamais deux
+exécutions ne s'écrasent, et tout ce qui concerne une journée reste groupé pour l'archivage/le
+nettoyage par date.
 """
 import os
+import re
 import sys
 import threading
 from datetime import datetime, timezone
@@ -18,52 +26,86 @@ import job_logger
 
 LOGS_DIR = os.environ.get("LOGS_DIR", os.path.join(os.path.dirname(__file__), "..", "logs"))
 
+# Capture le code magasin en tête de ligne — format déjà utilisé par TOUS les print() existants
+# (run.py/run_stock.py/run_delivery.py/run_supplier_order.py/reconcile.py/chunked_sync.py :
+# f"[{shop_reference}] ...") — aucune modification de ces scripts n'est nécessaire, le routage
+# par magasin se fait uniquement en relisant ce préfixe déjà présent.
+_SHOP_PREFIX_RE = re.compile(r"^\[([A-Za-z0-9_]+)\]")
+
 
 class RunLogger:
-    """Capture tout ce qui est imprimé (print) pendant une exécution dans un fichier horodaté,
-    EN PLUS de la sortie console normale (jamais à la place) — print() continue de fonctionner
-    exactement comme avant pour qui regarde le terminal ou un `>> cron.log` existant.
+    """Capture tout ce qui est imprimé (print) pendant une exécution, EN PLUS de la sortie
+    console normale (jamais à la place) — print() continue de fonctionner exactement comme
+    avant pour qui regarde le terminal ou un `>> cron.log` existant. En parallèle, route chaque
+    ligne vers le fichier du magasin concerné (détecté via son préfixe [XXX]) et vers le récap
+    global, sur disque et dans dbo.JobExecutionLogs (cf. job_logger.py).
     """
 
     def __init__(self, mode: str):
-        os.makedirs(LOGS_DIR, exist_ok=True)
         self.mode = mode
         self.started_at = datetime.now(timezone.utc)
-        stamp = self.started_at.strftime("%Y-%m-%dT%H-%M-%S")
-        self.file_path = os.path.join(LOGS_DIR, f"{mode}_{stamp}.log")
+        day_stamp = self.started_at.strftime("%Y_%m_%d")
+        run_stamp = self.started_at.strftime("%Y-%m-%dT%H-%M-%S")
+        self.day_dir = os.path.join(LOGS_DIR, f"log_{day_stamp}")
+        self.run_dir = os.path.join(self.day_dir, f"{mode}_{run_stamp}")
+        os.makedirs(self.run_dir, exist_ok=True)
+
+        self.file_path = os.path.join(self.run_dir, f"recap_{mode}_{day_stamp}.txt")
         self._file = open(self.file_path, "w", encoding="utf-8")
+        self._day_stamp = day_stamp
+        self._shop_files = {}  # shop_reference -> fichier ouvert, un par magasin rencontré
         self._real_stdout = sys.stdout
         self._real_stderr = sys.stderr
         self.ok_shops = []       # [(shop_reference, lignes_total)]
         self.failed_shops = []   # [(shop_reference, message_erreur)]
         # run_stock.py traite désormais plusieurs magasins en parallèle (ThreadPoolExecutor) —
         # protège les appends concurrents à ok_shops/failed_shops (rencontré en conception le
-        # 2026-11-22 : list.append() seul n'est pas garanti thread-safe dans tous les cas).
-        # write()/flush() n'ont pas besoin de ce verrou : chaque print() fait un seul appel avec
-        # la ligne complète, le pire risque est juste un ordre d'affichage entrelacé entre
-        # threads, jamais une corruption.
+        # 2026-11-22 : list.append() seul n'est pas garanti thread-safe dans tous les cas), et
+        # la création paresseuse des fichiers par magasin dans _shop_file().
         self._lock = threading.Lock()
 
+    def _shop_file(self, shop_reference: str):
+        """Fichier dédié à CE magasin, créé à la demande (la liste des magasins traités n'est
+        connue qu'au fil de l'exécution, jamais à l'avance) — un seul fichier par magasin par
+        exécution, jamais réouvert/tronqué en cours de route."""
+        f = self._shop_files.get(shop_reference)
+        if f is None:
+            with self._lock:
+                f = self._shop_files.get(shop_reference)
+                if f is None:
+                    path = os.path.join(self.run_dir, f"{shop_reference}_log_{self.mode}_{self._day_stamp}.txt")
+                    f = open(path, "w", encoding="utf-8")
+                    self._shop_files[shop_reference] = f
+        return f
+
     def write(self, data: str) -> None:
-        # Intercepte tout ce qui passe par print()/sys.stdout — écrit dans le fichier ET dans
-        # le flux d'origine (terminal ou pipe du cron), jamais l'un sans l'autre.
+        # Intercepte tout ce qui passe par print()/sys.stdout — écrit dans le flux d'origine
+        # (terminal ou pipe du cron) ET dans le(s) fichier(s) adéquat(s), jamais l'un sans
+        # l'autre. Une ligne préfixée [XXX] va UNIQUEMENT dans le fichier de ce magasin (jamais
+        # dans le récap, sinon on retrouve le mélange qu'on cherche à éviter) ; une ligne sans
+        # préfixe (configuration, email, erreurs globales) va UNIQUEMENT dans le récap.
         self._real_stdout.write(data)
-        # Horodate chaque ligne complète (pas les \r de la barre de progression, qui resteraient
-        # illisibles empilés dans un fichier — déjà filtrés par progress_bar.is_interactive()
-        # ailleurs, donc ce flux ne reçoit normalement que des lignes \n complètes).
-        self._file.write(data)
-        self._file.flush()
+        stripped = data.strip()
+        if not stripped:
+            return  # bruit (barre de progression \r, lignes vides) — jamais écrit sur disque
+        match = _SHOP_PREFIX_RE.match(stripped)
+        if match:
+            shop_file = self._shop_file(match.group(1))
+            shop_file.write(data if data.endswith("\n") else data + "\n")
+            shop_file.flush()
+        else:
+            self._file.write(data if data.endswith("\n") else data + "\n")
+            self._file.flush()
         # Miroir best-effort vers dbo.JobExecutionLogs (cf. job_logger.py) — consultable depuis
         # SSMS quand le job est lancé via SQL Server Agent (pas de console visible dans ce cas).
-        # Ignore les lignes vides/juste un \n (bruit, pas d'info utile en base).
-        stripped = data.strip()
-        if stripped:
-            level = "ERROR" if "ÉCHEC" in stripped or "⚠" in stripped else "INFO"
-            job_logger.log_message(self.mode, level, stripped)
+        level = "ERROR" if "ÉCHEC" in stripped or "⚠" in stripped else "INFO"
+        job_logger.log_message(self.mode, level, stripped)
 
     def flush(self) -> None:
         self._real_stdout.flush()
         self._file.flush()
+        for f in self._shop_files.values():
+            f.flush()
 
     def __enter__(self):
         sys.stdout = self
@@ -78,6 +120,8 @@ class RunLogger:
         duration = (ended_at - self.started_at).total_seconds()
         self._file.write(self._render_summary(ended_at, duration))
         self._file.close()
+        for f in self._shop_files.values():
+            f.close()
         self._write_shop_summaries_to_db()
         return False  # ne jamais avaler une exception
 
@@ -191,5 +235,6 @@ class RunLogger:
             lines.append("\n")
             for ref, err in self.failed_shops:
                 lines.append(f"  - [{ref}] {err}\n")
-        lines.append(f"\nLog complet : {self.file_path}\n")
+        lines.append(f"\nRécap complet : {self.file_path}\n")
+        lines.append(f"Logs par magasin : {self.run_dir}\n")
         return "".join(lines)
