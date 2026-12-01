@@ -33,6 +33,13 @@ def is_configured() -> bool:
     return all(os.environ.get(name, "").strip() for name in required)
 
 
+def _table_name() -> str:
+    """DB_JOB_LOGS_TABLE, même principe que DB_DELIVERY_TABLE/DB_STOCK_TABLE/etc. — défaut
+    'JobExecutionLogs' si absente (comportement inchangé pour qui ne la définit pas)."""
+    raw = os.environ.get("DB_JOB_LOGS_TABLE", "JobExecutionLogs").strip()
+    return "[" + raw.replace("]", "]]") + "]"
+
+
 def _connection():
     import pyodbc  # import différé : pas de dépendance dure si DB_ENABLED=false
 
@@ -48,14 +55,15 @@ def _connection():
     return pyodbc.connect(conn_str, autocommit=True, timeout=30)
 
 
-def _ensure_table_exists(cursor) -> None:
+def _ensure_table_exists(cursor, table: str) -> None:
     global _table_ensured
     if _table_ensured:
         return
+    table_unquoted = table[1:-1].replace("]]", "]")
     cursor.execute(
-        """
-        IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = 'JobExecutionLogs' AND schema_id = SCHEMA_ID('dbo'))
-        CREATE TABLE dbo.JobExecutionLogs (
+        f"""
+        IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = '{table_unquoted}' AND schema_id = SCHEMA_ID('dbo'))
+        CREATE TABLE dbo.{table} (
             Id INT IDENTITY(1,1) PRIMARY KEY,
             JobName NVARCHAR(100) NOT NULL,
             LogLevel NVARCHAR(10) NOT NULL,
@@ -72,17 +80,18 @@ def log_message(job_name: str, level: str, message: str) -> None:
     avalée et imprimée sur stderr — ne doit jamais interrompre le job appelant."""
     if not is_configured():
         return
+    table = _table_name()
     try:
         with _lock:
             conn = _connection()
             try:
                 cursor = conn.cursor()
-                _ensure_table_exists(cursor)
+                _ensure_table_exists(cursor, table)
                 cursor.execute(
-                    "INSERT INTO dbo.JobExecutionLogs (JobName, LogLevel, Message) VALUES (?, ?, ?)",
+                    f"INSERT INTO dbo.{table} (JobName, LogLevel, Message) VALUES (?, ?, ?)",
                     job_name, level, message[:8000],
                 )
             finally:
                 conn.close()
     except Exception as err:
-        print(f"⚠ Échec de l'écriture du log en base (JobExecutionLogs) : {err}", file=sys.stderr)
+        print(f"⚠ Échec de l'écriture du log en base ({table}) : {err}", file=sys.stderr)
