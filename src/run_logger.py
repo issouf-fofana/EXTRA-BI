@@ -78,7 +78,29 @@ class RunLogger:
         duration = (ended_at - self.started_at).total_seconds()
         self._file.write(self._render_summary(ended_at, duration))
         self._file.close()
+        self._write_shop_summaries_to_db()
         return False  # ne jamais avaler une exception
+
+    def _write_shop_summaries_to_db(self) -> None:
+        """Une ligne structurée PAR MAGASIN dans dbo.JobExecutionSummary (cf. job_logger.py) —
+        demande explicite du 2026-12-01 : "le log... doit etre simple... pour cahque pos le
+        nombre recuperé au total" — jamais le texte brut déjà envoyé à dbo.JobExecutionLogs via
+        write(), qui n'est pas pensé pour être lu/filtré directement. Écrit une seule fois, à la
+        fin de l'exécution (pas pendant), pour avoir le statut final de chaque magasin."""
+        execution_date = self.started_at.date()
+        for shop in self.ok_shops:
+            job_logger.log_shop_summary(
+                self.mode, shop["shop_reference"], "OK",
+                total_recupere=shop["total_lines"], total_insere=shop["db_inserted"],
+                periode_debut=shop["period_start"], periode_fin=shop["period_end"],
+                traitement_debut=shop["shop_started_at"], traitement_fin=shop["shop_ended_at"],
+                detail=shop["detail"], execution_date=execution_date,
+            )
+        for shop_reference, error_message in self.failed_shops:
+            job_logger.log_shop_summary(
+                self.mode, shop_reference, "ECHEC",
+                detail=error_message, execution_date=execution_date,
+            )
 
     def record_shop_ok(self, shop_reference: str, total_lines: int, *, period_start=None,
                         period_end=None, shop_started_at=None, shop_ended_at=None,

@@ -172,7 +172,8 @@ modifiées à tout moment sans toucher au code, elles sont relues à chaque lanc
 | `DB_STOCK_TABLE` | Table des mouvements de stock (`run_stock.py`) | `mouvements_stock_asten_2026` |
 | `DB_DELIVERY_TABLE` / `DB_DELIVERY_LINE_TABLE` | Tables réceptions (`run_delivery.py`) | `delivery_asten_2026` / `delivery_line_asten_2026` |
 | `DB_SUPPLIER_ORDER_TABLE` / `DB_SUPPLIER_ORDER_LINE_TABLE` | Tables commandes fournisseur (`run_supplier_order.py`) | `supplier_order_asten_2026` / `supplier_order_line_asten_2026` |
-| `DB_JOB_LOGS_TABLE` | Table miroir des logs d'exécution (tous les scripts), consultable depuis SSMS | `JobExecutionLogs` |
+| `DB_JOB_LOGS_TABLE` | Table miroir BRUT des logs d'exécution (tous les scripts), consultable depuis SSMS | `JobExecutionLogs` |
+| `DB_JOB_SUMMARY_TABLE` | Table STRUCTURÉE (une ligne par magasin par exécution : statut, nombre récupéré/inséré, période, heures) | `JobExecutionSummary` |
 
 `delivery_asten_2026`/`delivery_line_asten_2026`/`supplier_order_asten_2026`/
 `supplier_order_line_asten_2026` fonctionnent en **upsert** (MERGE) : une ligne déjà en base

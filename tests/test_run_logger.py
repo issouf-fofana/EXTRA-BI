@@ -9,6 +9,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 import run_logger
+import job_logger
 
 
 class TestRunLogger(unittest.TestCase):
@@ -99,6 +100,29 @@ class TestRunLogger(unittest.TestCase):
         self.assertIn(shop_started.isoformat(), body)
         self.assertIn(shop_ended.isoformat(), body)
         self.assertIn("2 ligne(s) d'article", body)
+
+    def test_writes_one_structured_summary_row_per_shop_on_exit(self):
+        # Demande explicite du 2026-12-01 : table structurée (JobExecutionSummary), une ligne
+        # par magasin, PAS le log brut déjà dans JobExecutionLogs — écrite une seule fois à la
+        # fin de l'exécution (__exit__), jamais pendant.
+        calls = []
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(run_logger, "LOGS_DIR", tmp), \
+                 mock.patch.object(job_logger, "log_shop_summary", side_effect=lambda *a, **kw: calls.append((a, kw))):
+                with run_logger.RunLogger("delivery_sync") as logger:
+                    logger.record_shop_ok("035", 10, db_inserted=8)
+                    logger.record_shop_failed("412", "RPOS timeout")
+
+        self.assertEqual(len(calls), 2)
+        ok_call = next(c for c in calls if c[0][1] == "035")
+        self.assertEqual(ok_call[0][0], "delivery_sync")
+        self.assertEqual(ok_call[0][2], "OK")
+        self.assertEqual(ok_call[1]["total_recupere"], 10)
+        self.assertEqual(ok_call[1]["total_insere"], 8)
+
+        failed_call = next(c for c in calls if c[0][1] == "412")
+        self.assertEqual(failed_call[0][2], "ECHEC")
+        self.assertEqual(failed_call[1]["detail"], "RPOS timeout")
 
     def test_email_body_shows_ok_status_on_success(self):
         # Demande explicite du 2026-11-17 : "le mail etre en cas de success et echec le but est

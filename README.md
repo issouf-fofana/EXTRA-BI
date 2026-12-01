@@ -197,23 +197,36 @@ Le sujet de l'email dit clairement "OK" ou "ÉCHEC", avec le détail de chaque e
 et le chemin du fichier de log complet. Laisser `ALERT_EMAIL_TO` ou `SMTP_HOST` vide désactive
 tout envoi (comportement par défaut).
 
-### Logs miroités en base SQL (`JobExecutionLogs`)
+### Logs miroités en base SQL (`JobExecutionLogs` + `JobExecutionSummary`)
 
-Quand `DB_ENABLED=true`, chaque ligne déjà écrite dans le fichier `logs/` est aussi insérée dans
-une table SQL Server (`dbo.JobExecutionLogs` par défaut, nom personnalisable via
-`DB_JOB_LOGS_TABLE`) — créée automatiquement au premier lancement. Utile quand le job est lancé
-via SQL Server Agent/SSIS, sans console ni accès direct au fichier de log : consultable depuis
-SSMS avec un simple `SELECT` :
+Quand `DB_ENABLED=true`, deux tables SQL Server sont alimentées automatiquement (créées au
+premier lancement) — utile quand le job est lancé via SQL Server Agent/SSIS, sans console ni
+accès direct aux fichiers `logs/` :
+
+- **`dbo.JobExecutionLogs`** (nom personnalisable via `DB_JOB_LOGS_TABLE`) : miroir BRUT, une
+  ligne par message déjà imprimé pendant l'exécution — pour du diagnostic détaillé (erreurs,
+  progression), pas pour une lecture synthétique.
+- **`dbo.JobExecutionSummary`** (nom personnalisable via `DB_JOB_SUMMARY_TABLE`) : une ligne
+  **structurée par magasin par exécution**, écrite une seule fois à la fin (colonnes `JobName`,
+  `ShopReference`, `Status`, `TotalRecupere`, `TotalInsere`, `PeriodeDebut`/`PeriodeFin`,
+  `TraitementDebut`/`TraitementFin`, `Detail`, `ExecutionDate`) — c'est celle-ci qu'on interroge
+  pour un vrai récap, sans parser de texte.
 
 ```sql
-SELECT TOP 100 * FROM dbo.JobExecutionLogs ORDER BY Id DESC;
+-- Diagnostic détaillé (log brut)
 SELECT TOP 100 * FROM dbo.JobExecutionLogs WHERE JobName = 'delivery_sync' ORDER BY Id DESC;
+
+-- Récap du jour, par magasin, pour un flux donné
+SELECT ShopReference, Status, TotalRecupere, TotalInsere, TraitementDebut, TraitementFin
+FROM dbo.JobExecutionSummary
+WHERE JobName = 'delivery_sync' AND ExecutionDate = CAST(GETUTCDATE() AS DATE)
+ORDER BY ShopReference;
 ```
 
-Best-effort : si l'écriture en base échoue (DB_ENABLED désactivé, connexion impossible,
-permission manquante), le job continue normalement — un avertissement `⚠ Logs en base
-désactivés...` apparaît dans le fichier `logs/` pour diagnostiquer, avec la liste exacte des
-variables manquantes le cas échéant.
+Best-effort pour les deux : si l'écriture en base échoue (DB_ENABLED désactivé, connexion
+impossible, permission manquante), le job continue normalement — un avertissement `⚠ Logs en
+base désactivés...`/`⚠ Échec de l'écriture du récap en base...` apparaît dans le fichier `logs/`
+pour diagnostiquer, avec la liste exacte des variables manquantes le cas échéant.
 
 Pour chaque magasin, le résumé final (fichier + email) détaille aussi la période RPOS
 interrogée, le nombre de lignes récupérées/insérées en base, et les heures de début/fin réelles
