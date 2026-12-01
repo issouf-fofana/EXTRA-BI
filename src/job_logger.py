@@ -75,10 +75,28 @@ def _ensure_table_exists(cursor, table: str) -> None:
     _table_ensured = True
 
 
+_warned_not_configured = False
+
+
 def log_message(job_name: str, level: str, message: str) -> None:
     """Insère une ligne de log en base. N'importe quelle erreur (connexion, table, etc.) est
     avalée et imprimée sur stderr — ne doit jamais interrompre le job appelant."""
+    global _warned_not_configured
     if not is_configured():
+        # Best-effort mais PAS silencieux : sans cet avertissement, un .env mal rechargé fait
+        # échouer ce mécanisme sans aucune trace nulle part (rencontré en pratique le
+        # 2026-11-30 — is_configured() renvoyait False côté job_logger pendant que
+        # delivery_db_writer.is_configured() renvoyait True pour les mêmes variables). Imprimé
+        # UNE SEULE FOIS par exécution (sinon une ligne par print() de toute l'exécution).
+        if not _warned_not_configured:
+            _warned_not_configured = True
+            missing = [n for n in ("DB_ENABLED", "DB_SERVER", "DB_NAME", "DB_USER", "DB_PASSWORD")
+                       if not os.environ.get(n, "").strip()]
+            print(
+                f"⚠ Logs en base désactivés (is_configured()=False) — variable(s) vide(s) ou "
+                f"absente(s) : {', '.join(missing) if missing else '(DB_ENABLED non reconnu comme vrai)'}",
+                file=sys.stderr,
+            )
         return
     table = _table_name()
     try:
