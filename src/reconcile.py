@@ -120,6 +120,7 @@ _FLOW_CONFIG = {
         "label": "commandes fournisseur",
         "run_module": "run_supplier_order",
         "writer": supplier_order_db_writer,
+        "table_name_fn": lambda: supplier_order_db_writer._supplier_order_table_name(),
         "date_column": "[OrderDate]",
         "shop_column": "[ShopReference]",
         "rpos_count": lambda shop, ds, de: count_rpos_rows(shop, "/api/supplier_order/", "date", ds, de),
