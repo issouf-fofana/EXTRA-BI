@@ -203,6 +203,7 @@ python src/reconcile.py                      # vérifie HIER, les 4 flux, tous l
 python src/reconcile.py --date 16-11-2026      # force une journée précise
 python src/reconcile.py --shops 035,110        # limite à ces magasins
 python src/reconcile.py --flows sales,stock    # limite à ces flux (défaut : les 4 : sales,stock,delivery,supplier_order)
+python src/reconcile.py --stock --supplier     # flags dédiés, combinables : --sales/--stock/--delivery/--supplier
 ```
 
 Pour chaque magasin/flux, compare le nombre de lignes de la journée entre RPOS et la base SQL

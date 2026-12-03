@@ -75,6 +75,30 @@ class TestReconcileMain(unittest.TestCase):
         self.assertEqual(len(triggered), 1)
         self.assertEqual(triggered[0][0], "sales")
 
+    def test_dedicated_flow_flag_limits_which_flow_is_checked(self):
+        # Demande explicite du 2026-12-03 : "--stock il doit prendre que pour les stok" — flag
+        # dédié, pas seulement --flows.
+        results = {("035", "stock"): {"rpos": 5, "db": 3, "match": False}}
+        triggered = self._run_main(["--date", "30-11-2026", "--stock"], results)
+        self.assertEqual(len(triggered), 1)
+        self.assertEqual(triggered[0][0], "stock")
+
+    def test_multiple_dedicated_flow_flags_combine(self):
+        # "--stock --supplier" ne vérifie QUE ces deux flux (demande explicite).
+        results = {("035", "stock"): {"rpos": 1, "db": 1, "match": True},
+                   ("035", "supplier_order"): {"rpos": 2, "db": 0, "match": False}}
+        triggered = self._run_main(["--date", "30-11-2026", "--stock", "--supplier"], results)
+        self.assertEqual(len(triggered), 1)
+        self.assertEqual(triggered[0][0], "supplier_order")
+
+    def test_dedicated_flow_flag_combines_with_flows_option(self):
+        # --delivery + --flows sales -> sales ET delivery, pas seulement l'un des deux.
+        results = {("035", "sales"): {"rpos": 1, "db": 1, "match": True},
+                   ("035", "delivery"): {"rpos": 3, "db": 1, "match": False}}
+        triggered = self._run_main(["--date", "30-11-2026", "--delivery", "--flows", "sales"], results)
+        self.assertEqual(len(triggered), 1)
+        self.assertEqual(triggered[0][0], "delivery")
+
     def test_shops_filter_limits_which_shops_are_checked(self):
         shops = [
             {"shop_reference": "035", "base_url": "http://x", "user": "u", "password": "p"},

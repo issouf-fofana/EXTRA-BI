@@ -10,7 +10,12 @@ Usage (lancé par cron juste après minuit, ex: 00h15) :
                                             contrôle après coup, ex: suite à une alerte).
   --shops 035,110                        — limite le contrôle à ces magasins précis.
   --flows sales,stock,delivery,supplier_order — limite le contrôle à ces flux précis (défaut :
-                                            les 4).
+                                            les 4), équivalent à combiner les flags ci-dessous.
+  --sales / --stock / --delivery / --supplier — flags dédiés par flux (demande explicite du
+                                            2026-12-03), combinables : "--stock --delivery" ne
+                                            vérifie que ces deux flux. Si AUCUN de ces flags ni
+                                            --flows n'est fourni, les 4 flux sont vérifiés
+                                            (comportement par défaut inchangé).
 
 Pour chaque magasin et chaque flux : compte RPOS (appel léger, pas de téléchargement complet,
 cf. rpos_client.count_rpos_rows) vs compte SQL (COUNT(*) filtré sur la même journée). Si écart
@@ -48,6 +53,16 @@ import delivery_db_writer
 import supplier_order_db_writer
 
 ALL_FLOWS = ("sales", "stock", "delivery", "supplier_order")
+
+# Flag CLI dédié par flux (demande explicite du 2026-12-03 : "--stock... il doit prendre que
+# pour les stok... si je met tout --stock --supplier --delivery") — combinable avec --flows,
+# mappé 1:1 sur les clés de ALL_FLOWS/_FLOW_CONFIG.
+_FLOW_FLAGS = {
+    "--sales": "sales",
+    "--stock": "stock",
+    "--delivery": "delivery",
+    "--supplier": "supplier_order",
+}
 
 
 def load_shops() -> list:
@@ -178,18 +193,28 @@ def main() -> None:
         print(str(err), file=sys.stderr)
         sys.exit(1)
 
-    flows = ALL_FLOWS
+    # Demande explicite du 2026-12-03 : flags dédiés par flux (--sales/--stock/--delivery/
+    # --supplier), combinables entre eux ET avec --flows — "--stock --delivery" ne vérifie que
+    # ces deux flux. Aucun des deux (flags ou --flows) fourni -> les 4 flux (comportement par
+    # défaut inchangé).
+    requested = set()
+    for flag, flow in _FLOW_FLAGS.items():
+        if flag in sys.argv:
+            requested.add(flow)
+
     if "--flows" in sys.argv:
         idx = sys.argv.index("--flows")
         if idx + 1 >= len(sys.argv):
             print("--flows requiert une valeur, ex: --flows sales,stock", file=sys.stderr)
             sys.exit(1)
-        requested = {f.strip() for f in sys.argv[idx + 1].split(",") if f.strip()}
-        unknown = requested - set(ALL_FLOWS)
+        from_flows_option = {f.strip() for f in sys.argv[idx + 1].split(",") if f.strip()}
+        unknown = from_flows_option - set(ALL_FLOWS)
         if unknown:
             print(f"Flux inconnu(s) : {', '.join(sorted(unknown))} (disponibles : {', '.join(ALL_FLOWS)})", file=sys.stderr)
             sys.exit(1)
-        flows = [f for f in ALL_FLOWS if f in requested]
+        requested |= from_flows_option
+
+    flows = [f for f in ALL_FLOWS if f in requested] if requested else list(ALL_FLOWS)
 
     with RunLogger("reconcile") as logger:
         print(f"Log complet de cette exécution : {logger.file_path}")

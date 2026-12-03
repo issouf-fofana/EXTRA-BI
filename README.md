@@ -374,7 +374,13 @@ python src/reconcile.py                                   # vérifie hier, les 4
 python src/reconcile.py --date 16-11-2026                  # force une journée précise (rejouer un contrôle)
 python src/reconcile.py --shops 035,110                    # limite à ces magasins
 python src/reconcile.py --flows sales,stock                # limite à ces flux (défaut : les 4)
+python src/reconcile.py --stock                            # flag dédié : uniquement le stock
+python src/reconcile.py --stock --supplier                 # combinable : uniquement stock + commandes fournisseur
+python src/reconcile.py --delivery --flows sales           # combinable aussi avec --flows : sales + delivery
 ```
+
+Flags dédiés par flux : `--sales` / `--stock` / `--delivery` / `--supplier` — combinables entre
+eux et avec `--flows`. Aucun des deux fourni = les 4 flux (comportement par défaut).
 
 Le comptage RPOS est un appel léger (`page_size=1`, juste pour lire le `count` annoncé — pas de
 téléchargement complet de la journée), sauf pour `/api/stock_move/` qui n'a pas de `count`
