@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Point d'entrée :
   python src/run.py sync                  — incrémental (à relancer périodiquement, ex: cron) :
-                                             repart de la dernière synchro réussie si elle existe,
-                                             sinon récupère la journée calendaire d'hier complète
-                                             (00:00:00 à 23:59:59), jamais une fenêtre glissante.
+                                             TOUJOURS hier (00:00:00) jusqu'à maintenant, à
+                                             chaque lancement (demande explicite du 2026-12-03),
+                                             peu importe la dernière synchro réussie.
   python src/run.py sync --date JJ-MM-AAAA — force la récupération d'UNE journée calendaire
                                              précise et complète (00:00:00 à 23:59:59), quel que
                                              soit l'historique déjà connu — utile pour rejouer un
@@ -264,23 +264,18 @@ def sync_shop(shop: dict, forced_date: date = None, forced_range: tuple = None) 
         print(f"[{shop['shop_reference']}] synchro (période forcée) {date_start.isoformat()} -> {date_end.isoformat()}")
         return _sync_or_backfill(shop, date_start, date_end, "synchro", advance_state=False)
 
-    last = sync_state.get_last_synced_until(shop["shop_reference"])
-    if last:
-        date_start = last - timedelta(minutes=OVERLAP_MINUTES)
-        date_end = safe_now
-    else:
-        # Premier lancement, aucun historique connu pour ce magasin : hier COMPLET (00:00:00)
-        # jusqu'à MAINTENANT (pas jusqu'à hier 23:59:59) — demande explicite du 2026-11-17 :
-        # "le dernier 24H doit etre hier 00h a hier 23h59:59" puis, en pensant au démarrage d'un
-        # cron en prod, "si je veux prendre les donner du jour chaque 30min... comment je dois le
-        # faire ?" -> le 1er lancement doit couvrir hier ENTIER + les heures déjà écoulées
-        # aujourd'hui avant ce démarrage, sinon ces heures ne seraient rattrapées qu'au 2e passage
-        # du cron (30min/1h plus tard) — pas un vrai trou à terme, mais un lancement initial
-        # volontairement complet évite ce décalage. Les lancements suivants repartent de
-        # last_synced_until, jamais recalés sur minuit.
-        yesterday_start, _ = chunked_sync.day_bounds((now - timedelta(days=1)).date())
-        date_start = yesterday_start
-        date_end = safe_now
+    # Demande explicite du 2026-12-03 : "quand je fair sync il recupere les donner d'hier 00h a
+    # auj 23h59" — TOUJOURS hier (00h00) -> maintenant à CHAQUE lancement, pas seulement au
+    # premier (ancien comportement : hier complet seulement si last_synced_until était encore
+    # vide, puis fenêtre glissante étroite last_synced_until - OVERLAP_MINUTES ensuite).
+    # last_synced_until continue d'avancer (set_last_synced_until plus bas) — utile pour
+    # reconcile.py/diagnostic — mais n'est plus utilisé ici pour calculer la fenêtre. Plus
+    # coûteux en appels RPOS à chaque passage (2 jours calendaires systématiques au lieu d'un
+    # delta récent), accepté explicitement par l'utilisateur ; sûr grâce à l'anti-doublon déjà
+    # en place (aucun risque à retélécharger la même fenêtre à chaque passage).
+    yesterday_start, _ = chunked_sync.day_bounds((now - timedelta(days=1)).date())
+    date_start = yesterday_start
+    date_end = safe_now
 
     print(f"[{shop['shop_reference']}] synchro {date_start.isoformat()} -> {date_end.isoformat()}")
     return _sync_or_backfill(shop, date_start, date_end, "synchro", advance_state=True)

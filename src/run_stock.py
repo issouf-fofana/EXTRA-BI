@@ -173,14 +173,14 @@ def sync_shop(shop: dict, forced_date: date = None, forced_range: tuple = None) 
         print(f"[{shop['shop_reference']}] synchro stock (période forcée) {date_start.isoformat()} -> {date_end.isoformat()}")
         return _sync_or_backfill(shop, date_start, date_end, "synchro", advance_state=False)
 
-    last = sync_state.get_last_synced_until(shop["shop_reference"])
-    if last:
-        date_start = last - timedelta(minutes=OVERLAP_MINUTES)
-        date_end = safe_now
-    else:
-        yesterday_start, _ = chunked_sync.day_bounds((now - timedelta(days=1)).date())
-        date_start = yesterday_start
-        date_end = safe_now
+    # Demande explicite du 2026-12-03 : "quand je fair sync il recupere les donner d'hier 00h a
+    # auj 23h59" — TOUJOURS hier (00h00) -> maintenant à chaque lancement, peu importe
+    # last_synced_until (continue d'avancer, utile pour reconcile.py/diagnostic, mais plus
+    # utilisé ici pour calculer la fenêtre). Remplace l'ancienne fenêtre glissante
+    # (last_synced_until - OVERLAP_MINUTES) — sûr grâce à l'anti-doublon déjà en place.
+    yesterday_start, _ = chunked_sync.day_bounds((now - timedelta(days=1)).date())
+    date_start = yesterday_start
+    date_end = safe_now
 
     print(f"[{shop['shop_reference']}] synchro stock {date_start.isoformat()} -> {date_end.isoformat()}")
     return _sync_or_backfill(shop, date_start, date_end, "synchro", advance_state=True)

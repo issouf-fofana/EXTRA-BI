@@ -34,12 +34,9 @@ jamais le redemander ensuite.
 ## Utilisation
 
 ```bash
-# Synchro incrémentale :
-#  - 1er lancement (aucun historique connu) : hier COMPLET (00:00:00) jusqu'à MAINTENANT —
-#    couvre à la fois la journée d'hier entière et les heures déjà écoulées aujourd'hui avant ce
-#    lancement (pensé pour le démarrage d'un cron en prod, pour ne rater aucune heure)
-#  - lancements suivants : reprend depuis la dernière synchro réussie (- 30 min de recouvrement)
-#    jusqu'à l'instant présent
+# Synchro incrémentale : TOUJOURS hier COMPLET (00:00:00) jusqu'à MAINTENANT, à CHAQUE
+# lancement (demande explicite du 2026-12-03) — couvre systématiquement la journée d'hier
+# entière et les heures déjà écoulées aujourd'hui, peu importe la dernière synchro réussie.
 python src/run.py sync
 
 # Force la récupération d'UNE journée calendaire précise et complète (00:00:00 à 23:59:59),
@@ -151,10 +148,14 @@ Installation sur Windows : identique à la section Installation ci-dessus, avec
 `.venv\Scripts\activate` au lieu de `source .venv/bin/activate` pour activer l'environnement
 virtuel.
 
-Aucune configuration supplémentaire n'est nécessaire côté logique : la reprise incrémentale
-(`last_synced_until - 30 min`) s'occupe automatiquement de ne récupérer que les nouvelles ventes
-à chaque passage, avec un recouvrement de 30 min pour ne jamais perdre une vente à la frontière
-entre deux passages — identique sur Linux et Windows.
+Aucune configuration supplémentaire n'est nécessaire côté logique : `sync` sans aucune option
+récupère TOUJOURS hier (00:00:00) jusqu'à maintenant, à chaque lancement (demande explicite du
+2026-12-03) — pas une fenêtre glissante étroite limitée au delta depuis le dernier passage.
+Plus coûteux en appels RPOS à chaque exécution (2 jours calendaires systématiques), mais sûr
+grâce à l'anti-doublon/upsert déjà en place sur toutes les tables : relancer la même fenêtre à
+chaque passage ne crée jamais de doublon. `last_synced_until` continue d'avancer en interne à
+chaque passage (utilisé par `reconcile.py`/le diagnostic), mais n'est plus utilisé pour calculer
+la fenêtre elle-même — identique sur Linux et Windows.
 
 ### Réconciliation quotidienne (`reconcile.py`, cf. section dédiée plus bas)
 

@@ -93,32 +93,41 @@ class TestSyncPeriod(unittest.TestCase):
         finally:
             server.shutdown()
 
-    def test_subsequent_sync_still_uses_last_synced_until(self):
-        # Une fois un historique connu, le comportement normal (reprise depuis
-        # last_synced_until - 30min) doit continuer à s'appliquer, pas "hier complet".
-        server, base_url = start_fake_server(make_rows(1))
-        try:
-            with tempfile.TemporaryDirectory() as tmp:
-                with self._isolated(tmp)[0], self._isolated(tmp)[1]:
-                    shop = {
-                        "pos_id": "posT", "shop_id": "1", "shop_reference": "220",
-                        "base_url": base_url, "user": VALID_USER, "password": VALID_PASSWORD,
-                    }
-                    known_until = datetime(2026, 11, 15, 8, 0, 0, tzinfo=timezone.utc)
-                    sync_state.set_last_synced_until("220", known_until)
+    def test_subsequent_sync_still_covers_yesterday_complete_not_just_delta(self):
+        # Demande explicite du 2026-12-03 : "quand je fair sync il recupere les donner d'hier
+        # 00h a auj 23h59" — TOUJOURS hier complet -> maintenant à CHAQUE lancement, même avec
+        # un last_synced_until déjà connu (ancien comportement : fenêtre glissante étroite
+        # last_synced_until - 30min une fois l'historique connu — changé explicitement).
+        with tempfile.TemporaryDirectory() as tmp:
+            with self._isolated(tmp)[0]:
+                shop = {
+                    "pos_id": "posT", "shop_id": "1", "shop_reference": "220",
+                    "base_url": "http://unused", "user": VALID_USER, "password": VALID_PASSWORD,
+                }
+                # last_synced_until très récent (il y a 10 min) — avec l'ancien comportement,
+                # la fenêtre serait restée étroite (10min + 30min overlap), jamais "hier 00h".
+                fixed_now = datetime(2026, 11, 17, 14, 0, 0, tzinfo=timezone.utc)
+                known_until = fixed_now - timedelta(minutes=10)
+                sync_state.set_last_synced_until("220", known_until)
 
-                    fixed_now = datetime(2026, 11, 17, 14, 0, 0, tzinfo=timezone.utc)
-                    with mock.patch("run.datetime") as mocked_datetime:
-                        mocked_datetime.now.return_value = fixed_now
-                        mocked_datetime.side_effect = lambda *a, **kw: datetime(*a, **kw)
-                        run_module.sync_shop(shop)
+                captured = {}
 
-                    # last_synced_until doit avoir avancé jusqu'à "maintenant" (14h) MOINS la
-                    # marge de sécurité, pas jusqu'à la fin d'une journée calendaire.
-                    expected = fixed_now - timedelta(minutes=run_module.NOW_SAFETY_MARGIN_MINUTES)
-                    self.assertEqual(sync_state.get_last_synced_until("220"), expected)
-        finally:
-            server.shutdown()
+                def fake_sync_or_backfill(shop, date_start, date_end, label, advance_state=True):
+                    captured["date_start"] = date_start
+                    captured["date_end"] = date_end
+                    return 0
+
+                with mock.patch("run.datetime") as mocked_datetime, \
+                     mock.patch.object(run_module, "_sync_or_backfill", side_effect=fake_sync_or_backfill):
+                    mocked_datetime.now.return_value = fixed_now
+                    mocked_datetime.side_effect = lambda *a, **kw: datetime(*a, **kw)
+                    run_module.sync_shop(shop)
+
+                # Hier (16 novembre) à 00:00:00 — jamais known_until - 30min (16 novembre ici
+                # serait resté le 17 à 13:40 avec l'ancien comportement).
+                self.assertEqual(captured["date_start"], datetime(2026, 11, 16, 0, 0, 0, tzinfo=timezone.utc))
+                expected_end = fixed_now - timedelta(minutes=run_module.NOW_SAFETY_MARGIN_MINUTES)
+                self.assertEqual(captured["date_end"], expected_end)
 
 
 if __name__ == "__main__":
