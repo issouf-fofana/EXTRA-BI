@@ -99,6 +99,50 @@ class TestReconcileMain(unittest.TestCase):
         self.assertEqual(len(triggered), 1)
         self.assertEqual(triggered[0][0], "delivery")
 
+    def test_reextraction_success_but_count_still_mismatched_is_reported_as_persistent(self):
+        # Bug observé en prod le 2026-12-03 : run_delivery.py se termine avec code 0 (process
+        # "réussi") mais RPOS n'a pas réellement comblé l'écart (71 côté RPOS, toujours 65 en
+        # base après coup) — reconcile.py ne doit PAS annoncer "terminée avec succès" sans
+        # revérifier le compte en base.
+        shops = [{"shop_reference": "120", "base_url": "http://x", "user": "u", "password": "p"}]
+        results = {("120", "delivery"): {"rpos": 71, "db": 65, "match": False}}
+        triggered = self._run_main(["--date", "02-12-2026", "--delivery"], results, shops=shops)
+        self.assertEqual(len(triggered), 1)  # réextraction bien déclenchée une fois
+
+    def test_reextraction_success_and_count_now_matches_is_reported_as_fixed(self):
+        # Contre-test : si la réextraction a réellement comblé l'écart (compte en base mis à
+        # jour avant la revérification), le succès doit être confirmé.
+        shops = [{"shop_reference": "120", "base_url": "http://x", "user": "u", "password": "p"}]
+        call_count = {"n": 0}
+
+        def fake_check(shop, flow, day_start, day_end):
+            call_count["n"] += 1
+            if call_count["n"] == 1:
+                return {"rpos": 71, "db": 65, "match": False}
+            return {"rpos": 71, "db": 71, "match": True}
+
+        triggered = []
+
+        def fake_trigger(flow, shop_reference, day):
+            triggered.append((flow, shop_reference, day))
+            return True
+
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(run_logger, "LOGS_DIR", tmp))
+            stack.enter_context(mock.patch.object(reconcile, "load_shops", return_value=shops))
+            stack.enter_context(mock.patch.object(reconcile, "ensure_shop_id", side_effect=lambda s: s))
+            stack.enter_context(mock.patch.object(reconcile, "check_shop_flow", side_effect=fake_check))
+            stack.enter_context(mock.patch.object(reconcile, "trigger_reextraction", side_effect=fake_trigger))
+            stack.enter_context(mock.patch.object(reconcile.mailer, "is_configured", return_value=False))
+            stack.enter_context(mock.patch("sys.argv", ["reconcile.py", "--date", "02-12-2026", "--delivery"]))
+            for flow in reconcile.ALL_FLOWS:
+                stack.enter_context(
+                    mock.patch.object(reconcile._FLOW_CONFIG[flow]["writer"], "is_configured", return_value=True)
+                )
+            reconcile.main()
+        self.assertEqual(len(triggered), 1)
+        self.assertEqual(call_count["n"], 2)  # vérifié, puis revérifié après réextraction
+
     def test_shops_filter_limits_which_shops_are_checked(self):
         shops = [
             {"shop_reference": "035", "base_url": "http://x", "user": "u", "password": "p"},

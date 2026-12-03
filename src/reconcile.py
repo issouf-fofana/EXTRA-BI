@@ -246,16 +246,37 @@ def main() -> None:
                         f"[{shop_reference}] {cfg['label']} : ÉCART — RPOS={result['rpos']}, "
                         f"base={result['db']}"
                     )
-                    mismatches.append((shop_reference, flow, result))
                     reextraction_day = datetime(day_start.year, day_start.month, day_start.day, tzinfo=timezone.utc).date()
                     ok = trigger_reextraction(flow, shop_reference, reextraction_day)
+                    # Un code retour 0 veut juste dire que le sous-process n'a pas levé — jamais
+                    # une garantie que l'écart est comblé (RPOS a pu re-servir le même compte, ou
+                    # des lignes ont pu être rejetées silencieusement côté writer). On revérifie
+                    # le compte en base après coup avant d'annoncer un succès (bug observé en
+                    # prod le 2026-12-03 : "terminée avec succès" alors que le compte n'avait pas
+                    # bougé).
                     if ok:
-                        print(f"[{shop_reference}] {cfg['label']} : réextraction terminée avec succès")
-                        logger.record_shop_ok(f"{shop_reference}:{flow}", result["rpos"], detail="écart corrigé")
+                        try:
+                            recheck = check_shop_flow(shop_with_id, flow, day_start, day_end)
+                        except Exception as err:
+                            recheck = None
+                            msg = f"réextraction terminée mais revérification impossible : {err}"
+                            print(f"[{shop_reference}] {cfg['label']} : {msg}", file=sys.stderr)
+                            errors.append((shop_reference, flow, msg))
+                        if recheck is not None and recheck["match"]:
+                            print(f"[{shop_reference}] {cfg['label']} : réextraction terminée avec succès (écart corrigé)")
+                            logger.record_shop_ok(f"{shop_reference}:{flow}", recheck["rpos"], detail="écart corrigé")
+                            continue
+                        if recheck is not None:
+                            result = recheck
+                            print(
+                                f"[{shop_reference}] {cfg['label']} : écart PERSISTANT après réextraction — "
+                                f"RPOS={result['rpos']}, base={result['db']}"
+                            )
                     else:
-                        msg = f"réextraction automatique échouée (code retour non nul)"
+                        msg = "réextraction automatique échouée (code retour non nul)"
                         print(f"[{shop_reference}] {cfg['label']} : {msg}", file=sys.stderr)
                         logger.record_shop_failed(f"{shop_reference}:{flow}", msg)
+                    mismatches.append((shop_reference, flow, result))
 
         print(f"\n=== Bilan réconciliation {day_start.date().isoformat()} ===")
         print(f"Écarts détectés : {len(mismatches)}")
