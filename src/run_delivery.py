@@ -338,7 +338,11 @@ def _process_shop(shop: dict, logger: RunLogger, mode: str, forced_date: date = 
             db_inserted=db_inserted, detail=detail,
         )
     except Exception as err:
-        msg = f"ÉCHEC définitif après {MAX_SHOP_ATTEMPTS} tentative(s) : {err}"
+        # Message trompeur avant correction : "après MAX_SHOP_ATTEMPTS tentative(s)" laissait
+        # croire que CETTE erreur venait du retry par tranche RPOS (chunked_sync.py, 3 essais),
+        # alors que la même exception générique remonte ici depuis n'importe quel échec, y
+        # compris celui de sync_state._write_state() (10 tentatives, cause distincte).
+        msg = f"ÉCHEC définitif : {err}"
         print(f"[{shop_reference}] {msg}", file=sys.stderr)
         logger.record_shop_failed(shop_reference, msg)
     finally:
