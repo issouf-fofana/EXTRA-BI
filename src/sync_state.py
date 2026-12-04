@@ -70,6 +70,10 @@ def _read_state() -> dict:
         return json.load(f)
 
 
+_REPLACE_MAX_ATTEMPTS = 5
+_REPLACE_RETRY_DELAY_S = 0.3
+
+
 def _write_state(state: dict) -> None:
     os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
     # Écriture atomique : on écrit dans un fichier temporaire puis on le renomme à la place du
@@ -78,7 +82,22 @@ def _write_state(state: dict) -> None:
     tmp_path = STATE_FILE + f".tmp{os.getpid()}_{threading.get_ident()}"
     with open(tmp_path, "w", encoding="utf-8") as f:
         json.dump(state, f, indent=2)
-    os.replace(tmp_path, STATE_FILE)
+    # Observé en production (2026-12-04, Windows) : os.replace() peut échouer avec
+    # [WinError 5] Accès refusé même protégé par _acquire_file_lock() — un antivirus/EDR
+    # scannant le fichier juste après sa création verrouille brièvement le rename. Quelques
+    # tentatives avec un court délai suffisent, le fichier source/destination n'étant jamais
+    # corrompu entre deux essais (os.replace n'a pas commencé à écrire la destination en cas
+    # d'échec, cf. doc Python : opération atomique, échoue ou réussit entièrement).
+    last_err = None
+    for attempt in range(1, _REPLACE_MAX_ATTEMPTS + 1):
+        try:
+            os.replace(tmp_path, STATE_FILE)
+            return
+        except OSError as err:
+            last_err = err
+            if attempt < _REPLACE_MAX_ATTEMPTS:
+                time.sleep(_REPLACE_RETRY_DELAY_S)
+    raise last_err
 
 
 def get_last_synced_until(shop_reference: str):
