@@ -70,8 +70,8 @@ def _read_state() -> dict:
         return json.load(f)
 
 
-_REPLACE_MAX_ATTEMPTS = 5
-_REPLACE_RETRY_DELAY_S = 0.3
+_REPLACE_MAX_ATTEMPTS = 10
+_REPLACE_RETRY_DELAY_S = 0.5  # x2 à chaque tentative (backoff) — voir boucle ci-dessous
 
 
 def _write_state(state: dict) -> None:
@@ -96,7 +96,7 @@ def _write_state(state: dict) -> None:
         except OSError as err:
             last_err = err
             if attempt < _REPLACE_MAX_ATTEMPTS:
-                time.sleep(_REPLACE_RETRY_DELAY_S)
+                time.sleep(_REPLACE_RETRY_DELAY_S * (2 ** (attempt - 1)))
     raise last_err
 
 
