@@ -418,3 +418,46 @@ def fetch_all_supplier_order_lines(shop: dict, date_start, date_end, on_page) ->
             break
         page = next_page
     return {"total": total, "reported_count": reported_count}
+
+
+PRODUCT_PAGE_SIZE = 250
+
+
+def fetch_product_page(shop: dict, date_start, date_end, page: int) -> dict:
+    """Récupère une seule page d'articles (référentiel produit + stock par magasin) pour un
+    magasin/période donnés. Filtre sur updated_at_0/updated_at_1 (confirmé par appel réel le
+    2026-12-18, magasin 035 : count passe de 145924 (non filtré) à 6447 sur une fenêtre d'un
+    jour) — contrairement à delivery/supplier_order, /api/product/ n'a pas de notion de "date de
+    création" pertinente ici : un article est un référentiel qui évolue en continu (le stock
+    change à tout instant), donc on synchronise ses MODIFICATIONS plutôt qu'un flux d'événements
+    datés. shop["shop_id"] doit être l'UUID RPOS (voir resolve_shop_id), jamais le code magasin
+    humain.
+    """
+    fmt = lambda d: d.strftime("%Y-%m-%dT%H:%M:%S")
+    return _rpos_get(shop, "/api/product/", {
+        "shop": shop["shop_id"],
+        "updated_at_0": fmt(date_start),
+        "updated_at_1": fmt(date_end),
+        "page": page,
+        "page_size": PRODUCT_PAGE_SIZE,
+    }, timeout=DELIVERY_TIMEOUT_S)
+
+
+def fetch_all_products(shop: dict, date_start, date_end, on_page) -> dict:
+    """Récupère TOUS les articles modifiés d'un magasin sur une période, en paginant via
+    next_page (même modèle que /api/delivery/ et /api/product_line/)."""
+    page = 1
+    total = 0
+    reported_count = None
+    while True:
+        data = fetch_product_page(shop, date_start, date_end, page)
+        if reported_count is None:
+            reported_count = data.get("count")
+        rows = _clean_rows(data.get("results", []), "/api/product/")
+        total += len(rows)
+        on_page(rows, reported_count)
+        next_page = data.get("next_page")
+        if not next_page:
+            break
+        page = next_page
+    return {"total": total, "reported_count": reported_count}

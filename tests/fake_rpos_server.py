@@ -50,6 +50,10 @@ class FakeRposHandler(BaseHTTPRequestHandler):
     all_supplier_orders = []
     all_supplier_order_lines = []
     supplier_order_page_size = 250
+    # Référentiel articles (/api/product/), injecté par le test — même modèle de pagination
+    # AVEC next_page (confirmé par appel réel le 2026-12-18).
+    all_products = []
+    product_page_size = 250
 
     def log_message(self, fmt, *args):
         pass  # silence les logs HTTP pendant les tests
@@ -121,6 +125,21 @@ class FakeRposHandler(BaseHTTPRequestHandler):
             self.wfile.write(body)
             return
 
+        if parsed.path == "/api/product/":
+            rows = type(self).all_products
+            page_size = type(self).product_page_size
+            page = int(qs.get("page", ["1"])[0])
+            start = (page - 1) * page_size
+            end = start + page_size
+            page_rows = rows[start:end]
+            next_page = page + 1 if end < len(rows) else None
+            body = json.dumps({"count": len(rows), "next_page": next_page, "results": page_rows}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+            return
+
         if parsed.path != "/api/product_line/":
             self.send_response(404)
             self.end_headers()
@@ -155,7 +174,7 @@ def start_fake_server(rows: list, shops: list = None, fail_after_page: int = Non
                        fake_reported_count: int = None, stock_moves: list = None,
                        stock_move_page_size: int = None, deliveries: list = None,
                        delivery_lines: list = None, supplier_orders: list = None,
-                       supplier_order_lines: list = None) -> tuple:
+                       supplier_order_lines: list = None, products: list = None) -> tuple:
     """Démarre le faux serveur sur un port libre, dans un thread. Retourne (server, base_url)."""
     FakeRposHandler.all_rows = rows
     if shops is not None:
@@ -172,6 +191,7 @@ def start_fake_server(rows: list, shops: list = None, fail_after_page: int = Non
     FakeRposHandler.all_delivery_lines = delivery_lines if delivery_lines is not None else []
     FakeRposHandler.all_supplier_orders = supplier_orders if supplier_orders is not None else []
     FakeRposHandler.all_supplier_order_lines = supplier_order_lines if supplier_order_lines is not None else []
+    FakeRposHandler.all_products = products if products is not None else []
     server = HTTPServer(("127.0.0.1", 0), FakeRposHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
