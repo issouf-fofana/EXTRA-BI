@@ -420,6 +420,54 @@ def fetch_all_supplier_order_lines(shop: dict, date_start, date_end, on_page) ->
     return {"total": total, "reported_count": reported_count}
 
 
+SHOP_DETAIL_PAGE_SIZE = 250
+
+
+def fetch_shop_detail_page(shop: dict, date_start, date_end, page: int) -> dict:
+    """Récupère une seule page de fiches magasin (/api/shop/, infos complètes : adresse,
+    société, SIRET, fournisseur préféré...) pour la fenêtre de modification donnée. Filtre sur
+    updated_at_0/updated_at_1 (confirmé par appel réel le 2026-12-18, même endpoint que
+    resolve_shop_id/fetch_shops ci-dessus, mais PAS le même usage : ici on veut TOUTES les
+    colonnes, pas seulement id/reference/name pour résoudre un UUID).
+
+    Un article RPOS est un référentiel qui change en continu, comme /api/product/ — même
+    principe de synchro incrémentielle. shop["shop_id"] doit être l'UUID RPOS (voir
+    resolve_shop_id), jamais le code magasin humain : /api/shop/ accepte aussi bien un filtre
+    large (tous les magasins du serveur) qu'un filtre par id, mais ce module interroge TOUJOURS
+    un seul magasin à la fois (shop["shop_id"]), même convention que les autres fetch_*.
+    """
+    fmt = lambda d: d.strftime("%Y-%m-%dT%H:%M:%S")
+    return _rpos_get(shop, "/api/shop/", {
+        "id": shop["shop_id"],
+        "updated_at_0": fmt(date_start),
+        "updated_at_1": fmt(date_end),
+        "page": page,
+        "page_size": SHOP_DETAIL_PAGE_SIZE,
+    }, timeout=DELIVERY_TIMEOUT_S)
+
+
+def fetch_all_shop_details(shop: dict, date_start, date_end, on_page) -> dict:
+    """Récupère toutes les fiches magasin modifiées pour CE magasin sur une période, en
+    paginant via next_page (même modèle que /api/delivery/ et /api/product/). En pratique une
+    seule ligne au maximum (un magasin = une fiche), mais le contrat reste identique aux autres
+    fetch_all_* pour rester interchangeable côté chunked_sync.py."""
+    page = 1
+    total = 0
+    reported_count = None
+    while True:
+        data = fetch_shop_detail_page(shop, date_start, date_end, page)
+        if reported_count is None:
+            reported_count = data.get("count")
+        rows = _clean_rows(data.get("results", []), "/api/shop/")
+        total += len(rows)
+        on_page(rows, reported_count)
+        next_page = data.get("next_page")
+        if not next_page:
+            break
+        page = next_page
+    return {"total": total, "reported_count": reported_count}
+
+
 PRODUCT_PAGE_SIZE = 250
 
 
