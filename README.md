@@ -355,6 +355,61 @@ python src/run_supplier_order.py backfill 90
 python src/run_supplier_order.py sync --shops 035,110
 ```
 
+## Référentiel articles (`run_product.py`)
+
+`src/run_product.py` synchronise le référentiel articles RPOS (`/api/product/`), stock ET prix
+inclus par magasin. Même surface CLI que les autres flux, mais une différence de fond :
+
+- **Un article n'est pas un événement figé** une fois créé (contrairement à une réception ou une
+  commande) — c'est un référentiel qui **change en continu** (le stock varie à chaque
+  vente/réception, le prix peut changer à tout moment). La synchro filtre donc sur
+  `updated_at_0`/`updated_at_1` (date de dernière modification), pas sur une date de création.
+- **Upsert sur clé composite `[id article]` + `[numéro magasin]`** : le même article RPOS existe
+  dans plusieurs magasins, chacun avec un stock/prix propre — chaque réextraction **remplace**
+  les valeurs précédentes (jamais un simple ajout).
+- Fichiers nommés `{code_magasin}_articles_{horodatage}.csv`.
+- **État de synchro séparé** : `data/sync_state_product.json`.
+- Emails préfixés `[rpos-product-extractor]`.
+- Mêmes magasins en parallèle (`PRODUCT_SYNC_WORKERS = 10`) et verrou anti-chevauchement (prefix
+  `"product"`, distinct des autres flux sur le même magasin).
+- Colonnes retenues (décision explicite du 2026-12-18) : code article (EAN), désignation,
+  stock, prix enseigne (RPOS `global_price`), prix magasin (RPOS `shop_price`, souvent vide),
+  classification (`department.name`), bloqué.
+
+```bash
+python src/run_product.py sync
+python src/run_product.py sync --date 18-12-2026
+python src/run_product.py sync --from 15-12-2026 --to 18-12-2026
+python src/run_product.py backfill 90
+python src/run_product.py sync --shops 035,110
+```
+
+## Référentiel magasins (`run_shop.py`)
+
+`src/run_shop.py` synchronise la fiche complète de chaque magasin RPOS (`/api/shop/` — adresse,
+société, SIRET/SIREN/APE, fournisseur préféré...), **pas** le stock/prix d'articles (cf.
+`run_product.py` pour ça — aucune colonne stock/prix/EAN dans `/api/shop/`). Même principe que
+`run_product.py` (référentiel qui change en continu, filtré sur `updated_at_0`/`updated_at_1`),
+mais :
+
+- **Upsert sur clé simple `[id magasin]`** (pas composite comme product) — une fiche n'existe
+  que pour UN SEUL magasin.
+- Fichiers nommés `{code_magasin}_fiche-magasin_{horodatage}.csv`.
+- **État de synchro séparé** : `data/sync_state_shop.json`.
+- Emails préfixés `[rpos-shop-extractor]`.
+- Mêmes magasins en parallèle (`SHOP_SYNC_WORKERS = 10`) et verrou anti-chevauchement (prefix
+  `"shop"`, distinct des autres flux sur le même magasin).
+- `preferred_supplier` est un objet RPOS imbriqué complet (code + nom directement présents) —
+  pas besoin d'appel API supplémentaire pour le résoudre.
+
+```bash
+python src/run_shop.py sync
+python src/run_shop.py sync --date 18-12-2026
+python src/run_shop.py sync --from 15-12-2026 --to 18-12-2026
+python src/run_shop.py backfill 90
+python src/run_shop.py sync --shops 035,110
+```
+
 ## Réconciliation quotidienne RPOS vs base SQL (`reconcile.py`)
 
 `src/reconcile.py` compare, pour chaque magasin et chaque flux (ventes, stock, réceptions,
@@ -389,9 +444,10 @@ email récap que les autres flux (`mailer.py`), sujet `[rpos-reconcile]`.
 
 ## Écriture directe en base SQL Server (en plus du CSV)
 
-`src/run.py`, `src/run_stock.py` **et** `src/run_delivery.py` peuvent insérer chaque ligne
-directement dans une table SQL Server, **en plus** du CSV habituel — le CSV reste produit à
-l'identique quoi qu'il arrive, c'est un filet de sécurité qui ne dépend jamais de la base.
+`src/run.py`, `src/run_stock.py`, `src/run_delivery.py`, `src/run_supplier_order.py`,
+`src/run_product.py` **et** `src/run_shop.py` peuvent insérer chaque ligne directement dans une
+table SQL Server, **en plus** du CSV habituel — le CSV reste produit à l'identique quoi qu'il
+arrive, c'est un filet de sécurité qui ne dépend jamais de la base.
 
 Désactivé par défaut (`DB_ENABLED="false"` ou absent dans `.env`) — comportement actuel
 totalement inchangé tant que ce n'est pas explicitement activé. Pour l'activer :
@@ -662,6 +718,93 @@ CREATE TABLE supplier_order_line_asten_2026 (
     [UpdatedAt]                 DATETIME2       NULL,   -- row.get("updated_at") si RPOS le fournit
     inserted_at                 DATETIME2       NOT NULL DEFAULT SYSUTCDATETIME(),
     CONSTRAINT UQ_supplier_order_line_asten_2026_dedup UNIQUE ([InstanceId])
+);
+```
+
+### Référentiel articles (`run_product.py`)
+
+**Une seule table**, pas deux comme delivery/supplier_order (pas d'entité "lignes" séparée côté
+RPOS). **Anti-doublon composite** sur `[id article]` + `[numéro magasin]` — le même article
+existe dans plusieurs magasins avec un stock/prix propre à chacun.
+
+**Upsert (pas un simple insert)** : chaque réextraction **remplace** les valeurs précédentes
+(stock, prix, blocage) — un article est un référentiel qui change en continu, jamais un
+événement figé une fois créé.
+
+```bash
+# Dans .env, en plus de la config ventes/stock/réceptions/commandes déjà vue plus haut
+DB_PRODUCT_TABLE="product_asten_2026"
+```
+
+```sql
+CREATE TABLE product_asten_2026 (
+    id                  BIGINT IDENTITY(1,1) PRIMARY KEY,
+    [numéro magasin]    NVARCHAR(20)    NOT NULL,
+    [nom magasin]       NVARCHAR(255)   NULL,
+    [code article]      NVARCHAR(50)    NULL,   -- ean
+    [désignation]       NVARCHAR(255)   NULL,   -- label_1
+    [stock]             DECIMAL(18,4)   NULL,   -- stock
+    [prix enseigne]     DECIMAL(18,4)   NULL,   -- global_price
+    [prix magasin]      DECIMAL(18,4)   NULL,   -- shop_price (souvent vide)
+    [classification]    NVARCHAR(255)   NULL,   -- department.name
+    [bloqué]            BIT             NULL,   -- blocked
+    [id article]        NVARCHAR(50)    NOT NULL,  -- id RPOS
+    inserted_at         DATETIME2       NOT NULL DEFAULT SYSUTCDATETIME(),
+    CONSTRAINT UQ_product_asten_2026_dedup UNIQUE ([id article], [numéro magasin])
+);
+```
+
+### Référentiel magasins (`run_shop.py`)
+
+**Une seule table**, anti-doublon **simple** sur `[id magasin]` (pas composite comme product —
+une fiche n'existe que pour un seul magasin).
+
+**Upsert** : adresse, téléphone, fournisseur préféré, etc. peuvent changer — chaque
+réextraction remplace les valeurs précédentes.
+
+```bash
+# Dans .env, en plus de la config déjà vue plus haut
+DB_SHOP_TABLE="shop_asten_2026"
+```
+
+```sql
+CREATE TABLE shop_asten_2026 (
+    id                          BIGINT IDENTITY(1,1) PRIMARY KEY,
+    [numéro magasin]            NVARCHAR(20)    NULL,
+    [nom magasin]               NVARCHAR(255)   NULL,   -- name
+    [nom affiché]               NVARCHAR(255)   NULL,   -- displayed_name
+    [formation]                 BIT             NULL,   -- training
+    [entrepôt]                  BIT             NULL,   -- is_warehouse
+    [réception entrepôt]        BIT             NULL,   -- warehouse_reception
+    [adresse 1]                 NVARCHAR(255)   NULL,   -- address_1
+    [adresse 2]                 NVARCHAR(255)   NULL,   -- address_2
+    [adresse 3]                 NVARCHAR(255)   NULL,   -- address_3
+    [code postal]               NVARCHAR(20)    NULL,   -- postal_code
+    [ville]                     NVARCHAR(100)   NULL,   -- city
+    [code pays]                 NVARCHAR(10)    NULL,   -- country.value
+    [nom pays]                  NVARCHAR(100)   NULL,   -- country.display_name
+    [indicatif téléphone]       NVARCHAR(10)    NULL,   -- phone_prefix
+    [téléphone 1]               NVARCHAR(50)    NULL,   -- phone_1
+    [téléphone 2]               NVARCHAR(50)    NULL,   -- phone_2
+    [fax]                       NVARCHAR(50)    NULL,   -- fax
+    [email]                     NVARCHAR(255)   NULL,   -- email
+    [email expéditeur]          NVARCHAR(255)   NULL,   -- from_email
+    [url]                       NVARCHAR(255)   NULL,   -- url
+    [raison sociale]            NVARCHAR(255)   NULL,   -- company_name
+    [société]                   NVARCHAR(255)   NULL,   -- company
+    [n° TVA]                    NVARCHAR(50)    NULL,   -- vat_number
+    [n° SIRET]                  NVARCHAR(50)    NULL,   -- siret_number
+    [n° SIREN]                  NVARCHAR(50)    NULL,   -- siren_number
+    [code APE]                  NVARCHAR(20)    NULL,   -- ape_code
+    [capital]                   DECIMAL(18,2)   NULL,   -- capital
+    [code fournisseur préféré]  NVARCHAR(50)    NULL,   -- preferred_supplier.code
+    [nom fournisseur préféré]   NVARCHAR(255)   NULL,   -- preferred_supplier.name
+    [heure début journée]       NVARCHAR(20)    NULL,   -- day_start_time
+    [créé le]                   DATETIME2       NULL,   -- created_at
+    [modifié le]                DATETIME2       NULL,   -- updated_at
+    [id magasin]                NVARCHAR(50)    NOT NULL,  -- id RPOS
+    inserted_at                 DATETIME2       NOT NULL DEFAULT SYSUTCDATETIME(),
+    CONSTRAINT UQ_shop_asten_2026_dedup UNIQUE ([id magasin])
 );
 ```
 

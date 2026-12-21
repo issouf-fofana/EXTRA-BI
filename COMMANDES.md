@@ -2,9 +2,10 @@
 
 Référence rapide — tous les arguments disponibles pour `python src/run.py` (lignes de vente).
 
-**`run_stock.py`, `run_delivery.py` et `run_supplier_order.py` ont exactement les mêmes modes et
-arguments** — tout ce qui suit s'applique identiquement, en remplaçant `run.py` par le script
-voulu. Seules différences par flux (voir le README pour le détail complet) :
+**`run_stock.py`, `run_delivery.py`, `run_supplier_order.py`, `run_product.py` et `run_shop.py`
+ont exactement les mêmes modes et arguments** — tout ce qui suit s'applique identiquement, en
+remplaçant `run.py` par le script voulu. Seules différences par flux (voir le README pour le
+détail complet) :
 
 | Script | Donnée | État de synchro séparé | Préfixe email |
 |---|---|---|---|
@@ -12,10 +13,20 @@ voulu. Seules différences par flux (voir le README pour le détail complet) :
 | `run_stock.py` | Mouvements de stock | `data/sync_state_stock.json` | `[rpos-stock-extractor]` |
 | `run_delivery.py` | Réceptions de commande fournisseur | `data/sync_state_delivery.json` | `[rpos-delivery-extractor]` |
 | `run_supplier_order.py` | Commandes fournisseur | `data/sync_state_supplier_order.json` | `[rpos-supplier-order-extractor]` |
+| `run_product.py` | Référentiel articles (stock + prix par magasin) | `data/sync_state_product.json` | `[rpos-product-extractor]` |
+| `run_shop.py` | Référentiel magasins (adresse, société, SIRET...) | `data/sync_state_shop.json` | `[rpos-shop-extractor]` |
 
 `run_delivery.py` et `run_supplier_order.py` récupèrent chacun DEUX entités liées (en-tête +
 lignes d'article), donc produisent deux CSV et insèrent dans deux tables SQL par exécution — le
 reste (modes, arguments, logs, reprise) est identique aux deux flux à une seule entité.
+
+**`run_product.py` et `run_shop.py` sont de nature différente des quatre flux ci-dessus** :
+ventes/stock/réceptions/commandes sont des ÉVÉNEMENTS figés une fois créés (filtrés sur une date
+de création), alors qu'un article ou une fiche magasin est un RÉFÉRENTIEL qui change en continu
+(stock, prix, adresse...) — filtré sur `updated_at_0`/`updated_at_1` (date de dernière
+modification) et upserté en base à l'identique (chaque réextraction remplace les valeurs
+précédentes). Les modes/arguments CLI restent identiques, seul le sens de "`sync` hier →
+maintenant" change : ici il récupère ce qui a été MODIFIÉ sur la période, pas ce qui a été CRÉÉ.
 
 Voir aussi `python src/reconcile.py` (réconciliation quotidienne RPOS vs base SQL, section
 dédiée en bas de ce fichier) — mode de fonctionnement différent des 4 scripts ci-dessus.
@@ -175,14 +186,19 @@ modifiées à tout moment sans toucher au code, elles sont relues à chaque lanc
 | `DB_STOCK_TABLE` | Table des mouvements de stock (`run_stock.py`) | `mouvements_stock_asten_2026` |
 | `DB_DELIVERY_TABLE` / `DB_DELIVERY_LINE_TABLE` | Tables réceptions (`run_delivery.py`) | `delivery_asten_2026` / `delivery_line_asten_2026` |
 | `DB_SUPPLIER_ORDER_TABLE` / `DB_SUPPLIER_ORDER_LINE_TABLE` | Tables commandes fournisseur (`run_supplier_order.py`) | `supplier_order_asten_2026` / `supplier_order_line_asten_2026` |
+| `DB_PRODUCT_TABLE` | Table référentiel articles (`run_product.py`) | `product_asten_2026` |
+| `DB_SHOP_TABLE` | Table référentiel magasins (`run_shop.py`) | `shop_asten_2026` |
 | `DB_JOB_LOGS_TABLE` | Table miroir BRUT des logs d'exécution (tous les scripts), consultable depuis SSMS | `JobExecutionLogs` |
 | `DB_JOB_SUMMARY_TABLE` | Table STRUCTURÉE (une ligne par magasin par exécution : statut, nombre récupéré/inséré, période, heures) | `JobExecutionSummary` |
 
 `delivery_asten_2026`/`delivery_line_asten_2026`/`supplier_order_asten_2026`/
-`supplier_order_line_asten_2026` fonctionnent en **upsert** (MERGE) : une ligne déjà en base
-(même clé) est mise à jour avec les valeurs actuelles de RPOS, jamais ignorée — une réception ou
-commande qui change de statut entre deux extractions reflète bien son dernier état. `DB_TABLE`
-et `DB_STOCK_TABLE` restent en anti-doublon simple (INSERT ... WHERE NOT EXISTS).
+`supplier_order_line_asten_2026`/`product_asten_2026`/`shop_asten_2026` fonctionnent en
+**upsert** (MERGE) : une ligne déjà en base (même clé) est mise à jour avec les valeurs
+actuelles de RPOS, jamais ignorée — une réception/commande qui change de statut, ou un
+article/magasin dont le stock/prix/adresse change, reflète bien son dernier état.
+`product_asten_2026` a une clé composite (`[id article]` + `[numéro magasin]`, le même article
+existe dans plusieurs magasins), les autres une clé simple. `DB_TABLE` et `DB_STOCK_TABLE`
+restent en anti-doublon simple (INSERT ... WHERE NOT EXISTS).
 
 ## Erreurs explicites
 
