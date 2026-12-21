@@ -278,6 +278,7 @@ def insert_shop_rows(shop_reference: str, rows: list) -> int:
             preferred_supplier = row.get("preferred_supplier") or {}
             shop_id = _scalar(row.get("id"), max_len=SHOP_ID_MAX_LEN)
             common = (
+                _scalar(shop_reference, max_len=20),
                 _scalar(row.get("name"), max_len=NAME_MAX_LEN),
                 _scalar(row.get("displayed_name"), max_len=NAME_MAX_LEN),
                 row.get("training"),
@@ -310,7 +311,7 @@ def insert_shop_rows(shop_reference: str, rows: list) -> int:
                 _format_date(row.get("created_at")),
                 _format_date(row.get("updated_at")),
             )
-            params_list.append((shop_id,) + common + (shop_id,))
+            params_list.append((shop_id,) + common + common + (shop_id,))
         try:
             cursor.executemany(sql, params_list)
         except Exception as batch_err:

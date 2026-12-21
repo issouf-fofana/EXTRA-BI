@@ -162,13 +162,25 @@ class TestInsertShopRows(unittest.TestCase):
         with mock.patch.object(shop_db_writer, "_connection", return_value=fake_conn):
             shop_db_writer.insert_shop_rows("035", make_shop_rows(1))
         _sql, params_list = fake_conn.cursor_obj.executemany_calls[0]
-        # ordre des SET : name, displayed_name, training, is_warehouse, warehouse_reception,
-        # address_1..3, postal_code, city, country.value, country.display_name, phone_prefix,
-        # phone_1, phone_2, fax, email, from_email, url, company_name, company, vat_number,
-        # siret_number, siren_number, ape_code, capital, preferred_supplier.code (index 27),
-        # preferred_supplier.name (index 28) -- common commence à l'index 1 (après shop_id)
-        self.assertEqual(params_list[0][27], "000000")
-        self.assertEqual(params_list[0][28], "FOURNISSEUR CENTRALE")
+        # ordre des SET : shop_reference, name, displayed_name, training, is_warehouse,
+        # warehouse_reception, address_1..3, postal_code, city, country.value,
+        # country.display_name, phone_prefix, phone_1, phone_2, fax, email, from_email, url,
+        # company_name, company, vat_number, siret_number, siren_number, ape_code, capital,
+        # preferred_supplier.code (index 28), preferred_supplier.name (index 29) -- common
+        # commence à l'index 1 (après shop_id)
+        self.assertEqual(params_list[0][28], "000000")
+        self.assertEqual(params_list[0][29], "FOURNISSEUR CENTRALE")
+
+    def test_params_count_matches_sql_placeholder_count(self):
+        """Régression : le MERGE a 66 '?' (1 USING + 32 SET + 33 VALUES) -- chaque tuple de
+        params doit en fournir exactement 66, sans quoi pyodbc lève 'The SQL contains N
+        parameter markers, but M parameters were supplied' (bug réel observé en prod sur le
+        magasin 295, 2026-12-21)."""
+        fake_conn = FakeConnection()
+        with mock.patch.object(shop_db_writer, "_connection", return_value=fake_conn):
+            shop_db_writer.insert_shop_rows("035", make_shop_rows(1))
+        sql, params_list = fake_conn.cursor_obj.executemany_calls[0]
+        self.assertEqual(sql.count("?"), len(params_list[0]))
 
     def test_all_rows_invalid_does_not_open_connection(self):
         rows = [{"id": None}]
